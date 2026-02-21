@@ -1,0 +1,10 @@
+R_DEF: Internal format may change without notice
+local
+drawable android12splash
+drawable background
+drawable launch_background
+drawable splash
+mipmap ic_launcher
+mipmap icon_app_hor
+style LaunchTheme
+style NormalTheme

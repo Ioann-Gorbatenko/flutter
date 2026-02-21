@@ -1,0 +1,30 @@
+{
+  "project_info": {
+    "project_number": "34324030573",
+    "firebase_url": "https://note-c1cb0-default-rtdb.firebaseio.com",
+    "project_id": "note-c1cb0",
+    "storage_bucket": "note-c1cb0.appspot.com"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:34324030573:android:4e359404bb30b2c69b4b64",
+        "android_client_info": {
+          "package_name": "com.example.choirapp"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDV8O1qrnOVxnhyVIaEQv--FxWi1XnJEcY"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

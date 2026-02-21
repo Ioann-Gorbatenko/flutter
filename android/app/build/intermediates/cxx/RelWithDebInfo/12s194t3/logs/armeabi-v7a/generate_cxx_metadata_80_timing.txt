@@ -1,0 +1,71 @@
+# C/C++ build system timings
+generate_cxx_metadata
+  [gap of 2294ms]
+  create-invalidation-state 351ms
+  execute-generate-process
+    [gap of 280ms]
+    exec-configure 52847ms
+    [gap of 467ms]
+  execute-generate-process completed in 53594ms
+  [gap of 323ms]
+  write-metadata-json-to-file 115ms
+generate_cxx_metadata completed in 57264ms
+
+# C/C++ build system timings
+generate_cxx_metadata
+  [gap of 94ms]
+  create-invalidation-state 159ms
+  [gap of 72ms]
+  write-metadata-json-to-file 18ms
+generate_cxx_metadata completed in 348ms
+
+# C/C++ build system timings
+generate_cxx_metadata
+  [gap of 176ms]
+  create-invalidation-state 261ms
+  [gap of 224ms]
+  write-metadata-json-to-file 22ms
+  [gap of 10ms]
+generate_cxx_metadata completed in 693ms
+
+# C/C++ build system timings
+generate_cxx_metadata
+  [gap of 42ms]
+  create-invalidation-state 90ms
+  [gap of 75ms]
+  write-metadata-json-to-file 22ms
+generate_cxx_metadata completed in 234ms
+
+# C/C++ build system timings
+generate_cxx_metadata
+  [gap of 15ms]
+  create-invalidation-state 80ms
+  [gap of 173ms]
+  write-metadata-json-to-file 17ms
+generate_cxx_metadata completed in 290ms
+
+# C/C++ build system timings
+generate_cxx_metadata
+  [gap of 67ms]
+  create-invalidation-state 187ms
+  [gap of 316ms]
+  write-metadata-json-to-file 19ms
+generate_cxx_metadata completed in 593ms
+
+# C/C++ build system timings
+generate_cxx_metadata
+  [gap of 84ms]
+  create-invalidation-state 140ms
+  [gap of 106ms]
+  write-metadata-json-to-file 20ms
+generate_cxx_metadata completed in 355ms
+
+# C/C++ build system timings
+generate_cxx_metadata
+  [gap of 17ms]
+  create-invalidation-state 84ms
+  [gap of 181ms]
+  write-metadata-json-to-file 24ms
+  [gap of 11ms]
+generate_cxx_metadata completed in 317ms
+
