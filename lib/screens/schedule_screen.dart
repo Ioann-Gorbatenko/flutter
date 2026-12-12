@@ -1,10 +1,10 @@
+import 'help_screen.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:table_calendar/table_calendar.dart';
-import 'package:connectivity_plus/connectivity_plus.dart';
-import 'package:shared_preferences/shared_preferences.dart';
-import 'package:flutter_application_1/services/yandex_disk_service.dart';
-import 'dart:convert';
+import '../services/schedule_repository.dart';
+import '../services/user_error_message.dart';
+import 'schedule_event_details.dart';
 
 class ScheduleScreen extends StatefulWidget {
   @override
@@ -17,7 +17,6 @@ class _ScheduleScreenState extends State<ScheduleScreen>
   late TabController _tabController;
 
   // Данные расписания
-  List<Map<String, dynamic>> _events = [];
   Map<DateTime, List<Map<String, dynamic>>> _eventMarkers = {};
   List<Map<String, dynamic>> _upcomingEvents = [];
 
@@ -33,31 +32,11 @@ class _ScheduleScreenState extends State<ScheduleScreen>
   DateTime _focusedDay = DateTime.now();
   DateTime? _selectedDay;
 
-  // Константы
-  static const String _jsonPublicUrl =
-      "https://disk.yandex.ru/d/2VqiMia3NJhzlQ";
-  static const String _jsonFileName =
-      'shedule.json'; // Опечатка в названии файла (как на диске)
-  static const String _cacheKey = 'cached_schedule_data';
-  static const String _cacheTimestampKey = 'cached_schedule_timestamp';
-
   @override
   void initState() {
     super.initState();
     _tabController = TabController(length: 2, vsync: this);
-
-    // 1. Сразу показываем кэш (если есть)
-    _loadFromCache().then((hasCache) {
-      if (mounted) {
-        setState(() {
-          _isLoading = false;
-          _isUsingCache = hasCache;
-        });
-      }
-
-      // 2. Параллельно пытаемся загрузить свежие данные
-      _fetchEvents(forceRefresh: false);
-    });
+    _loadSchedule();
   }
 
   @override
@@ -66,261 +45,147 @@ class _ScheduleScreenState extends State<ScheduleScreen>
     super.dispose();
   }
 
-  /// Загружает данные из кэша (SharedPreferences)
-  Future<bool> _loadFromCache() async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      final cachedJson = prefs.getString(_cacheKey);
-      final timestampStr = prefs.getString(_cacheTimestampKey);
+  Future<void> _loadSchedule() async {
+    final cached = await ScheduleRepository.readCache();
+    if (!mounted) return;
+    if (cached != null) {
+      setState(() {
+        _applySnapshot(cached);
+        _isUsingCache = true;
+        _isLoading = false;
+      });
+    }
+    await _fetchEvents();
+  }
 
-      if (cachedJson != null && timestampStr != null) {
-        final data = jsonDecode(cachedJson) as Map<String, dynamic>;
-        final events =
-            (data['items'] as List)
-                .map<Map<String, dynamic>>((e) => Map<String, dynamic>.from(e))
-                .toList();
-
-        // Конвертируем даты из ISO строк
-        for (final event in events) {
-          if (event['date'] is String) {
-            event['date'] = DateTime.parse(event['date']);
-          }
-        }
-
-        // Формируем маркеры для календаря
-        final markers = <DateTime, List<Map<String, dynamic>>>{};
-        for (final event in events) {
-          final date = DateTime(
-            event['date'].year,
-            event['date'].month,
-            event['date'].day,
+  void _applySnapshot(ScheduleSnapshot snapshot) {
+    final cutoff = DateTime.now().subtract(const Duration(days: 1));
+    _eventMarkers = {};
+    for (final event in snapshot.events) {
+      _eventMarkers.putIfAbsent(event['date'] as DateTime, () => []).add(event);
+    }
+    _upcomingEvents =
+        snapshot.events
+            .where((event) => scheduleEventStart(event).isAfter(cutoff))
+            .toList()
+          ..sort(
+            (first, second) =>
+                scheduleEventStart(first).compareTo(scheduleEventStart(second)),
           );
-          markers.putIfAbsent(date, () => []).add(event);
-        }
-
-        // Формируем список предстоящих событий
-        final now = DateTime.now();
-        final upcoming =
-            events
-                .where(
-                  (e) =>
-                      (e['date'] as DateTime).isAfter(
-                        now.subtract(const Duration(days: 1)),
-                      ) ||
-                      isSameDay(e['date'], now),
-                )
-                .toList()
-              ..sort(
-                (a, b) =>
-                    (a['date'] as DateTime).compareTo(b['date'] as DateTime),
-              );
-
-        // Обновляем состояние
-        if (mounted) {
-          setState(() {
-            _events = events;
-            _eventMarkers = markers;
-            _upcomingEvents = upcoming;
-            _lastUpdated = DateTime.parse(timestampStr);
-          });
-        }
-
-        return true;
-      }
-    } catch (e) {
-      print('Ошибка загрузки кэша: $e');
-    }
-    return false;
+    _lastUpdated = snapshot.updatedAt;
   }
 
-  /// Сохраняет данные в кэш
-  Future<void> _saveToCache(List<Map<String, dynamic>> events) async {
-    try {
-      // Подготавливаем данные для сохранения (конвертируем даты в ISO)
-      final itemsToSave =
-          events.map((e) {
-            return {
-              'id': e['id'],
-              'title': e['title'],
-              'date': (e['date'] as DateTime).toIso8601String(),
-              'location': e['location'],
-              'description': e['description'],
-              'type': e['type'],
-            };
-          }).toList();
-
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(_cacheKey, jsonEncode({'items': itemsToSave}));
-      await prefs.setString(
-        _cacheTimestampKey,
-        DateTime.now().toIso8601String(),
-      );
-
-      if (mounted) {
-        setState(() {
-          _lastUpdated = DateTime.now();
-          _isUsingCache = false;
-        });
-      }
-    } catch (e) {
-      print('Ошибка сохранения кэша: $e');
-    }
-  }
-
-  /// Загружает данные из интернета
   Future<void> _fetchEvents({bool forceRefresh = false}) async {
-    if (!forceRefresh && _isRefreshing) return;
-
+    if (!mounted || _isRefreshing) return;
     setState(() => _isRefreshing = true);
-
     try {
-      // Проверяем интернет (но не прерываем выполнение если его нет!)
-      final connectivityResult = await Connectivity().checkConnectivity();
-      final hasInternet = connectivityResult.any(
-        (result) => result != ConnectivityResult.none,
-      );
-
-      if (!hasInternet) {
-        if (!forceRefresh) {
-          // При фоновой загрузке просто завершаем без ошибки
-          setState(() => _isRefreshing = false);
-          return;
-        }
-        throw Exception('Нет подключения к интернету');
-      }
-
-      // Загружаем данные с Яндекс.Диска
-      final bytes = await YandexDiskService.fetchFileFromFolder(
-        _jsonPublicUrl,
-        _jsonFileName,
-      );
-
-      final jsonStr = utf8.decode(bytes);
-      final decoded = jsonDecode(jsonStr) as Map<String, dynamic>;
-      final items = (decoded['items'] ?? []) as List;
-
-      final events =
-          items.map<Map<String, dynamic>>((e) {
-            return {
-              'id': e['id'],
-              'title': e['title'] ?? 'Без названия',
-              'date': DateTime.parse(e['date']),
-              'location': e['location'] ?? 'Не указано',
-              'description': e['description'] ?? 'Нет описания',
-              'type': e['type'] ?? 'unknown',
-            };
-          }).toList();
-
-      // Формируем маркеры для календаря
-      final markers = <DateTime, List<Map<String, dynamic>>>{};
-      for (final event in events) {
-        final date = DateTime(
-          event['date'].year,
-          event['date'].month,
-          event['date'].day,
+      final snapshot = await ScheduleRepository.refresh();
+      if (!mounted) return;
+      setState(() {
+        _applySnapshot(snapshot);
+        _errorMessage = '';
+        _isUsingCache = false;
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _errorMessage = userErrorMessage(
+          error,
+          'Не удалось обновить расписание',
         );
-        markers.putIfAbsent(date, () => []).add(event);
-      }
-
-      // Формируем список предстоящих событий
-      final now = DateTime.now();
-      final upcoming =
-          events
-              .where(
-                (e) =>
-                    (e['date'] as DateTime).isAfter(
-                      now.subtract(const Duration(days: 1)),
-                    ) ||
-                    isSameDay(e['date'], now),
-              )
-              .toList()
-            ..sort(
-              (a, b) =>
-                  (a['date'] as DateTime).compareTo(b['date'] as DateTime),
-            );
-
-      // Сохраняем в кэш
-      await _saveToCache(events);
-
-      // Обновляем состояние
-      if (mounted) {
-        setState(() {
-          _events = events;
-          _eventMarkers = markers;
-          _upcomingEvents = upcoming;
-          _errorMessage = '';
-          _isUsingCache = false;
-        });
-      }
-    } catch (e) {
-      if (mounted && forceRefresh) {
-        setState(() {
-          _errorMessage =
-              'Не удалось обновить данные: ${e.toString().split('\n').first}';
-        });
-
-        // Показываем уведомление пользователю
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(_errorMessage),
-            backgroundColor: Colors.red,
-            duration: Duration(seconds: 3),
-          ),
-        );
+        _isUsingCache = _lastUpdated != null;
+      });
+      if (forceRefresh) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(_errorMessage)));
       }
     } finally {
       if (mounted) {
-        setState(() => _isRefreshing = false);
+        setState(() {
+          _isRefreshing = false;
+          _isLoading = false;
+        });
       }
     }
   }
 
-  /// Обновляет данные по кнопке "Обновить"
-  void _refreshData() {
-    _fetchEvents(forceRefresh: true);
+  void _refreshData() => _fetchEvents(forceRefresh: true);
+
+  /// Возвращает цвет для типа события
+  Color _getTypeColor(String type) {
+    switch (type) {
+      case 'concert':
+        return Colors.red;
+      case 'rehearsal':
+        return Colors.blue;
+      case 'other':
+        return Colors.purple;
+      default:
+        return Colors.grey;
+    }
   }
 
   /// Возвращает декорацию для сегодняшнего дня
-  BoxDecoration _getTodayDecoration() {
+  Decoration _getTodayDecoration() {
     final today = DateTime.now();
     final eventsToday =
         _eventMarkers[DateTime(today.year, today.month, today.day)] ?? [];
 
-    final hasConcert = eventsToday.any((e) => e['type'] == 'concert');
-    final hasRehearsal = eventsToday.any((e) => e['type'] == 'rehearsal');
+    if (eventsToday.isEmpty) {
+      return BoxDecoration(
+        color: Colors.grey.withOpacity(0.3),
+        shape: BoxShape.circle,
+      );
+    }
+
+    // Собираем уникальные типы событий
+    final types = eventsToday.map((e) => e['type'] as String).toSet();
+    final hasConcert = types.contains('concert');
+    final hasRehearsal = types.contains('rehearsal');
+    final hasOther = types.contains('other');
+
+    // Определяем цвета для градиента (максимум 2)
+    List<Color> gradientColors = [];
 
     if (hasConcert && hasRehearsal) {
+      gradientColors = [Colors.red, Colors.blue];
+    } else if (hasConcert && hasOther) {
+      gradientColors = [Colors.red, Colors.purple];
+    } else if (hasRehearsal && hasOther) {
+      gradientColors = [Colors.blue, Colors.purple];
+    } else if (hasConcert) {
+      gradientColors = [Colors.red];
+    } else if (hasRehearsal) {
+      gradientColors = [Colors.blue];
+    } else if (hasOther) {
+      gradientColors = [Colors.purple];
+    } else {
+      gradientColors = [Colors.grey];
+    }
+
+    // Если 2 цвета - градиент, если 1 - сплошной цвет
+    if (gradientColors.length >= 2) {
       return BoxDecoration(
         shape: BoxShape.circle,
         border: Border.all(color: Colors.green, width: 2),
         gradient: LinearGradient(
           begin: Alignment.centerLeft,
           end: Alignment.centerRight,
-          colors: [Colors.red.withOpacity(0.3), Colors.blue.withOpacity(0.3)],
+          colors: gradientColors.map((c) => c.withOpacity(0.5)).toList(),
         ),
       );
-    } else if (hasConcert) {
+    } else {
       return BoxDecoration(
-        color: Colors.red.withOpacity(0.3),
-        shape: BoxShape.circle,
-        border: Border.all(color: Colors.green, width: 2),
-      );
-    } else if (hasRehearsal) {
-      return BoxDecoration(
-        color: Colors.blue.withOpacity(0.3),
+        color: gradientColors.first.withOpacity(0.5),
         shape: BoxShape.circle,
         border: Border.all(color: Colors.green, width: 2),
       );
     }
-
-    return BoxDecoration(
-      color: Colors.green.withOpacity(0.3),
-      shape: BoxShape.circle,
-    );
   }
 
   /// Возвращает декорацию для выбранного дня
-  BoxDecoration _getSelectedDayDecoration(DateTime? day) {
+  Decoration _getSelectedDayDecoration(DateTime? day) {
     if (day == null) return BoxDecoration();
 
     final dateKey = DateTime(day.year, day.month, day.day);
@@ -330,27 +195,44 @@ class _ScheduleScreenState extends State<ScheduleScreen>
       return BoxDecoration(color: Colors.grey.shade300, shape: BoxShape.circle);
     }
 
-    final hasConcert = events.any((e) => e['type'] == 'concert');
-    final hasRehearsal = events.any((e) => e['type'] == 'rehearsal');
+    // Собираем уникальные типы событий
+    final types = events.map((e) => e['type'] as String).toSet();
+    final hasConcert = types.contains('concert');
+    final hasRehearsal = types.contains('rehearsal');
+    final hasOther = types.contains('other');
+
+    // Определяем цвета для градиента (максимум 2)
+    List<Color> gradientColors = [];
 
     if (hasConcert && hasRehearsal) {
+      gradientColors = [Colors.red, Colors.blue];
+    } else if (hasConcert && hasOther) {
+      gradientColors = [Colors.red, Colors.purple];
+    } else if (hasRehearsal && hasOther) {
+      gradientColors = [Colors.blue, Colors.purple];
+    } else if (hasConcert) {
+      gradientColors = [Colors.red];
+    } else if (hasRehearsal) {
+      gradientColors = [Colors.blue];
+    } else if (hasOther) {
+      gradientColors = [Colors.purple];
+    } else {
+      gradientColors = [Colors.grey];
+    }
+
+    // Если 2 цвета - градиент, если 1 - сплошной цвет
+    if (gradientColors.length >= 2) {
       return BoxDecoration(
         shape: BoxShape.circle,
         gradient: LinearGradient(
           begin: Alignment.centerLeft,
           end: Alignment.centerRight,
-          colors: [Colors.red.withOpacity(0.5), Colors.blue.withOpacity(0.5)],
-          stops: [0.5, 0.5],
+          colors: gradientColors.map((c) => c.withOpacity(0.5)).toList(),
         ),
-      );
-    } else if (hasConcert) {
-      return BoxDecoration(
-        color: Colors.red.withOpacity(0.5),
-        shape: BoxShape.circle,
       );
     } else {
       return BoxDecoration(
-        color: Colors.blue.withOpacity(0.5),
+        color: gradientColors.first.withOpacity(0.5),
         shape: BoxShape.circle,
       );
     }
@@ -389,10 +271,7 @@ class _ScheduleScreenState extends State<ScheduleScreen>
                     width: 6,
                     height: 6,
                     decoration: BoxDecoration(
-                      color:
-                          events[i]['type'] == 'concert'
-                              ? Colors.red
-                              : Colors.blue,
+                      color: _getTypeColor(events[i]['type']),
                       shape: BoxShape.circle,
                     ),
                   ),
@@ -401,7 +280,7 @@ class _ScheduleScreenState extends State<ScheduleScreen>
                     width: 6,
                     height: 6,
                     decoration: BoxDecoration(
-                      color: Colors.grey,
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
                       shape: BoxShape.circle,
                     ),
                   ),
@@ -412,84 +291,8 @@ class _ScheduleScreenState extends State<ScheduleScreen>
     );
   }
 
-  /// Показывает детали события
-  void _showEventDetails(Map<String, dynamic> event) {
-    showDialog(
-      context: context,
-      builder: (BuildContext context) {
-        return AlertDialog(
-          title: Text(event['title']),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              if (event['description'] != 'Нет описания')
-                Text('Описание: ${event['description']}'),
-              const SizedBox(height: 12),
-              Text.rich(
-                TextSpan(
-                  children: [
-                    TextSpan(
-                      text: 'Дата: ',
-                      style: TextStyle(fontWeight: FontWeight.bold),
-                    ),
-                    TextSpan(
-                      text: DateFormat(
-                        'EEEE, d MMMM yyyy, HH:mm',
-                        'ru_RU',
-                      ).format(event['date']),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 8),
-              Text.rich(
-                TextSpan(
-                  children: [
-                    TextSpan(
-                      text: 'Место: ',
-                      style: TextStyle(fontWeight: FontWeight.bold),
-                    ),
-                    TextSpan(text: event['location']),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 8),
-              Text.rich(
-                TextSpan(
-                  children: [
-                    TextSpan(
-                      text: 'Тип: ',
-                      style: TextStyle(fontWeight: FontWeight.bold),
-                    ),
-                    TextSpan(
-                      text:
-                          event['type'] == 'concert'
-                              ? '🎤 Концерт'
-                              : '🎼 Репетиция',
-                      style: TextStyle(
-                        color:
-                            event['type'] == 'concert'
-                                ? Colors.red
-                                : Colors.blue,
-                        fontWeight: FontWeight.w500,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(context).pop(),
-              child: const Text('Закрыть'),
-            ),
-          ],
-        );
-      },
-    );
-  }
+  void _showEventDetails(Map<String, dynamic> event) =>
+      showScheduleEventDetails(context, event);
 
   /// Показывает события на выбранный день
   void _showEventDetailsForDay(DateTime day) {
@@ -506,6 +309,13 @@ class _ScheduleScreenState extends State<ScheduleScreen>
       return;
     }
 
+    // Сортируем события внутри дня по времени
+    events.sort((a, b) {
+      final timeA = scheduleEventStart(a);
+      final timeB = scheduleEventStart(b);
+      return timeA.compareTo(timeB);
+    });
+
     showDialog(
       context: context,
       builder: (BuildContext context) {
@@ -521,19 +331,20 @@ class _ScheduleScreenState extends State<ScheduleScreen>
                 for (final event in events)
                   ListTile(
                     leading: CircleAvatar(
-                      backgroundColor:
-                          event['type'] == 'concert' ? Colors.red : Colors.blue,
+                      backgroundColor: _getTypeColor(event['type']),
                       child: Icon(
                         event['type'] == 'concert'
                             ? Icons.music_note
-                            : Icons.mic,
+                            : (event['type'] == 'rehearsal'
+                                ? Icons.mic
+                                : Icons.event),
                         size: 18,
                         color: Colors.white,
                       ),
                     ),
                     title: Text(event['title']),
                     subtitle: Text(
-                      '${DateFormat('HH:mm').format(event['date'])} · ${event['location']}',
+                      '${event['eventTime']} · ${event['eventLocation']}',
                     ),
                     onTap: () {
                       Navigator.of(context).pop();
@@ -564,23 +375,22 @@ class _ScheduleScreenState extends State<ScheduleScreen>
           tabs: const [Tab(text: 'Календарь'), Tab(text: 'Список')],
         ),
         actions: [
-          if (_lastUpdated != null)
-            Tooltip(
-              message:
+          const HelpButton(HelpTopic.schedule),
+          Tooltip(
+            message:
+                _lastUpdated == null
+                    ? 'Обновить расписание'
+                    : _isUsingCache
+                    ? 'Данные могут быть устаревшими\nПоследнее обновление: ${DateFormat('dd.MM.yyyy HH:mm').format(_lastUpdated!)}'
+                    : 'Данные актуальны на ${DateFormat('dd.MM.yyyy HH:mm').format(_lastUpdated!)}',
+            child: IconButton(
+              icon:
                   _isUsingCache
-                      ? 'Данные могут быть устаревшими\nПоследнее обновление: ${DateFormat('dd.MM.yyyy HH:mm').format(_lastUpdated!)}'
-                      : 'Данные актуальны на ${DateFormat('dd.MM.yyyy HH:mm').format(_lastUpdated!)}',
-              child: IconButton(
-                icon:
-                    _isUsingCache
-                        ? Icon(
-                          Icons.warning_amber_rounded,
-                          color: Colors.orange,
-                        )
-                        : Icon(Icons.update, color: Colors.green),
-                onPressed: _refreshData,
-              ),
+                      ? Icon(Icons.warning_amber_rounded, color: Colors.orange)
+                      : Icon(Icons.update, color: Colors.green),
+              onPressed: _isLoading || _isRefreshing ? null : _refreshData,
             ),
+          ),
         ],
       ),
       body:
@@ -665,15 +475,12 @@ class _ScheduleScreenState extends State<ScheduleScreen>
                             markersMaxCount: 0,
                           ),
                           daysOfWeekStyle: DaysOfWeekStyle(
-                            // Адаптивные цвета для светлой/тёмной темы
                             weekdayStyle: TextStyle(
                               color:
                                   Theme.of(context).brightness ==
                                           Brightness.dark
-                                      ? Colors
-                                          .white70 // Светло-серый для будней в тёмной теме
-                                      : Colors
-                                          .black87, // Тёмно-серый для будней в светлой теме
+                                      ? Colors.white70
+                                      : Colors.black87,
                               fontWeight: FontWeight.w600,
                               fontSize: 14,
                             ),
@@ -681,11 +488,8 @@ class _ScheduleScreenState extends State<ScheduleScreen>
                               color:
                                   Theme.of(context).brightness ==
                                           Brightness.dark
-                                      ? Colors
-                                          .redAccent
-                                          .shade200 // Ярко-красный для выходных в тёмной теме
-                                      : Colors
-                                          .red, // Стандартный красный в светлой теме
+                                      ? Colors.redAccent.shade200
+                                      : Colors.red,
                               fontWeight: FontWeight.w700,
                               fontSize: 14,
                             ),
@@ -740,7 +544,10 @@ class _ScheduleScreenState extends State<ScheduleScreen>
                                           : 'Нет предстоящих событий',
                                       style: TextStyle(
                                         fontSize: 18,
-                                        color: Colors.grey[600],
+                                        color:
+                                            Theme.of(
+                                              context,
+                                            ).colorScheme.onSurfaceVariant,
                                       ),
                                       textAlign: TextAlign.center,
                                     ),
@@ -751,7 +558,10 @@ class _ScheduleScreenState extends State<ScheduleScreen>
                                         'Подключитесь к интернету для загрузки актуального расписания',
                                         style: TextStyle(
                                           fontSize: 14,
-                                          color: Colors.grey[500],
+                                          color:
+                                              Theme.of(
+                                                context,
+                                              ).colorScheme.onSurfaceVariant,
                                         ),
                                         textAlign: TextAlign.center,
                                       ),
@@ -764,12 +574,14 @@ class _ScheduleScreenState extends State<ScheduleScreen>
                               itemCount: _upcomingEvents.length,
                               itemBuilder: (context, index) {
                                 final event = _upcomingEvents[index];
+                                final eventDateTime = scheduleEventStart(event);
                                 final isToday = isSameDay(
                                   event['date'],
                                   DateTime.now(),
                                 );
-                                final isFuture = (event['date'] as DateTime)
-                                    .isAfter(DateTime.now());
+                                final isFuture = eventDateTime.isAfter(
+                                  DateTime.now(),
+                                );
 
                                 return Card(
                                   margin: const EdgeInsets.symmetric(
@@ -777,21 +589,27 @@ class _ScheduleScreenState extends State<ScheduleScreen>
                                   ),
                                   child: ListTile(
                                     leading: CircleAvatar(
-                                      backgroundColor:
-                                          event['type'] == 'concert'
-                                              ? Colors.red
-                                              : Colors.blue,
+                                      backgroundColor: _getTypeColor(
+                                        event['type'],
+                                      ),
                                       child: Icon(
                                         event['type'] == 'concert'
                                             ? Icons.music_note
-                                            : Icons.mic,
+                                            : (event['type'] == 'rehearsal'
+                                                ? Icons.mic
+                                                : Icons.event),
                                         size: 20,
                                         color: Colors.white,
                                       ),
                                     ),
                                     title: Row(
                                       children: [
-                                        Text(event['title']),
+                                        Expanded(
+                                          child: Text(
+                                            event['title'],
+                                            overflow: TextOverflow.ellipsis,
+                                          ),
+                                        ),
                                         if (isToday)
                                           Container(
                                             margin: const EdgeInsets.only(
@@ -802,17 +620,21 @@ class _ScheduleScreenState extends State<ScheduleScreen>
                                               vertical: 2,
                                             ),
                                             decoration: BoxDecoration(
-                                              color: Colors.green.withOpacity(
-                                                0.2,
-                                              ),
+                                              color:
+                                                  Theme.of(context)
+                                                      .colorScheme
+                                                      .tertiaryContainer,
                                               borderRadius:
                                                   BorderRadius.circular(4),
                                             ),
-                                            child: const Text(
+                                            child: Text(
                                               'СЕГОДНЯ',
                                               style: TextStyle(
                                                 fontSize: 10,
-                                                color: Colors.green,
+                                                color:
+                                                    Theme.of(context)
+                                                        .colorScheme
+                                                        .onTertiaryContainer,
                                                 fontWeight: FontWeight.bold,
                                               ),
                                             ),
@@ -824,13 +646,14 @@ class _ScheduleScreenState extends State<ScheduleScreen>
                                           CrossAxisAlignment.start,
                                       children: [
                                         Text(
-                                          DateFormat(
-                                            'EEEE, d MMMM yyyy, HH:mm',
-                                            'ru_RU',
-                                          ).format(event['date']),
+                                          '${DateFormat('d MMMM yyyy', 'ru_RU').format(event['date'])} в ${event['eventTime']}',
                                           style: TextStyle(
                                             color:
-                                                isFuture ? null : Colors.grey,
+                                                isFuture
+                                                    ? null
+                                                    : Theme.of(context)
+                                                        .colorScheme
+                                                        .onSurfaceVariant,
                                             fontWeight:
                                                 isFuture
                                                     ? FontWeight.normal
@@ -843,14 +666,23 @@ class _ScheduleScreenState extends State<ScheduleScreen>
                                             Icon(
                                               Icons.location_on,
                                               size: 16,
-                                              color: Colors.grey,
+                                              color:
+                                                  Theme.of(context)
+                                                      .colorScheme
+                                                      .onSurfaceVariant,
                                             ),
                                             const SizedBox(width: 4),
-                                            Text(
-                                              event['location'],
-                                              style: TextStyle(
-                                                color: Colors.grey[700],
-                                                fontSize: 13,
+                                            Expanded(
+                                              child: Text(
+                                                event['eventLocation'],
+                                                style: TextStyle(
+                                                  color:
+                                                      Theme.of(context)
+                                                          .colorScheme
+                                                          .onSurfaceVariant,
+                                                  fontSize: 13,
+                                                ),
+                                                overflow: TextOverflow.ellipsis,
                                               ),
                                             ),
                                           ],
@@ -859,7 +691,10 @@ class _ScheduleScreenState extends State<ScheduleScreen>
                                     ),
                                     trailing: Icon(
                                       Icons.chevron_right,
-                                      color: Colors.grey,
+                                      color:
+                                          Theme.of(
+                                            context,
+                                          ).colorScheme.onSurfaceVariant,
                                     ),
                                     onTap: () => _showEventDetails(event),
                                   ),
@@ -872,19 +707,5 @@ class _ScheduleScreenState extends State<ScheduleScreen>
                 ],
               ),
     );
-  }
-}
-
-// Фейковая иконка для репетиции (т.к. нет стандартной)
-class RehearsalIcon extends StatelessWidget {
-  final double size;
-  final Color color;
-
-  const RehearsalIcon({Key? key, this.size = 24, this.color = Colors.black})
-    : super(key: key);
-
-  @override
-  Widget build(BuildContext context) {
-    return Icon(Icons.music_note, size: size, color: color);
   }
 }

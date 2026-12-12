@@ -11,11 +11,11 @@ class YandexDiskService {
       'https://cloud-api.yandex.net/v1/disk/public/resources/download',
     ).replace(queryParameters: {'public_key': cleanUrl});
 
-    final metaResponse = await http.get(apiUrl);
+    final metaResponse = await http
+        .get(apiUrl)
+        .timeout(const Duration(seconds: 15));
     if (metaResponse.statusCode != 200) {
-      throw Exception(
-        'Не удалось получить ссылку на скачивание (статус ${metaResponse.statusCode})',
-      );
+      throw RemoteFileException(metaResponse.statusCode);
     }
 
     final data = jsonDecode(metaResponse.body);
@@ -24,11 +24,11 @@ class YandexDiskService {
       throw Exception('API не вернул прямую ссылку на файл');
     }
 
-    final fileResponse = await http.get(Uri.parse(downloadUrl));
+    final fileResponse = await http
+        .get(Uri.parse(downloadUrl))
+        .timeout(const Duration(seconds: 90));
     if (fileResponse.statusCode != 200) {
-      throw Exception(
-        'Ошибка загрузки файла (статус ${fileResponse.statusCode})',
-      );
+      throw RemoteFileException(fileResponse.statusCode);
     }
 
     return fileResponse.bodyBytes;
@@ -45,11 +45,11 @@ class YandexDiskService {
       'https://cloud-api.yandex.net/v1/disk/public/resources',
     ).replace(queryParameters: {'public_key': cleanFolderUrl});
 
-    final listResponse = await http.get(listUrl);
+    final listResponse = await http
+        .get(listUrl)
+        .timeout(const Duration(seconds: 15));
     if (listResponse.statusCode != 200) {
-      throw Exception(
-        'Не удалось получить содержимое папки (статус ${listResponse.statusCode})',
-      );
+      throw RemoteFileException(listResponse.statusCode);
     }
 
     final folderData = jsonDecode(listResponse.body);
@@ -68,18 +68,19 @@ class YandexDiskService {
     // Шаг 3: Получить public_key файла
     final filePublicKey = targetFile['public_url'] as String?;
     if (filePublicKey == null) {
-      // fallback: иногда используется path
-      final path = targetFile['path'] as String?;
-      if (path == null) throw Exception('Не удалось определить ключ файла');
-      // Для публичного API path не всегда работает, но попробуем
-      final fileId = path.split('/').last;
-      // Это рискованно — лучше использовать public_key
-      throw Exception(
-        'Файл не имеет public_key — убедитесь, что он доступен по публичной ссылке',
-      );
+      throw const RemoteFileException(404);
     }
 
     // Шаг 4: Скачать файл по его public_key
     return downloadFileBytes(filePublicKey);
   }
+}
+
+class RemoteFileException implements Exception {
+  const RemoteFileException(this.statusCode);
+
+  final int statusCode;
+
+  @override
+  String toString() => 'Remote file request failed (HTTP $statusCode)';
 }

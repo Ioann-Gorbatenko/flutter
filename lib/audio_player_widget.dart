@@ -32,7 +32,7 @@ class _AudioPlayerWidgetState extends State<AudioPlayerWidget> {
   Future<void> _init() async {
     final file = await AudioCacheService.getAudioFile(
       widget.url,
-      widget.fileName,
+      legacy: [widget.fileName],
     );
 
     await _player.setFilePath(file.path);

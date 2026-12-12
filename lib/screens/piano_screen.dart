@@ -1,6 +1,8 @@
+import 'help_screen.dart';
+import 'dart:async';
 import 'dart:io';
 import 'package:audio_session/audio_session.dart';
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_piano_pro/flutter_piano_pro.dart';
@@ -29,15 +31,18 @@ class _PianoPageState extends State<PianoPage> {
 
   // ---------------- Аудио ----------------
   static const int _visibleNoteCount = 24; // строго 24 видимых ноты
-  late final List<AudioPlayer> _playerPool;
+  static const _initialOffset = 900.0;
+  static const _androidPiano = MethodChannel('accord/piano');
+  bool get _usesSoundPool =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+  final List<AudioPlayer> _playerPool = [];
   final Map<int, String> _preloadedFilePaths = {};
 
   bool _isLoading = false;
   bool _soundsReady = false;
-  int _loadedCount = 0;
   String? _loadError;
   // NoteModel? _lastTouchedNote;
-  Set<int> _playedMidiNotesInCurrentGesture = {};
+  final Map<int, int> _notesByPointer = {};
 
   // ---------------- Скролл и видимость ----------------
   int _firstNote = 0; // индекс первой ноты в 50-нотной последовательности
@@ -56,7 +61,11 @@ class _PianoPageState extends State<PianoPage> {
   }
 
   void _updateVisibleRange() {
-    if (!_scrollController.hasClients || _isLoading || !_soundsReady) return;
+    if (_usesSoundPool ||
+        !_scrollController.hasClients ||
+        _isLoading ||
+        !_soundsReady)
+      return;
 
     final oldFirstNote = _firstNote;
     int countWigth = (52 * _scrollController.offset / width).floor();
@@ -74,30 +83,56 @@ class _PianoPageState extends State<PianoPage> {
     }
     debugPrint('✅ _firstNote (${_firstNote})');
     if (_firstNote != oldFirstNote) {
-      // stopAllNotes();
       _preloadVisibleNotes();
     }
   }
 
   Future<void> _initEverything() async {
     setState(() => _isLoading = true);
-    await _loadSettings();
-    await _initAudioSession();
-    await _prepareSoundsOnce();
-    if (!kIsWeb) {
-      await _initPlayerPool();
-      _preloadVisibleNotes();
+    try {
+      await _loadSettings();
+      if (!mounted) return;
+      if (_usesSoundPool) {
+        WidgetsBinding.instance.addPostFrameCallback(
+          (_) => _moveToInitialKeys(),
+        );
+        final viewport = MediaQuery.sizeOf(context).width;
+        final center = (_initialOffset + viewport / 2).clamp(0, width);
+        final centerMidi = 21 + (87 * center / width).round();
+        await _androidPiano.invokeMethod<void>('prepare', {
+          'centerMidi': centerMidi,
+        });
+      } else if (!kIsWeb) {
+        await _initAudioSession();
+        if (!mounted) return;
+        await _prepareSoundsOnce();
+        if (!mounted) return;
+        await _initPlayerPool();
+        if (!mounted) return;
+        _preloadVisibleNotes();
+      }
+    } catch (error) {
+      debugPrint('Piano initialization failed: $error');
+      _loadError =
+          'Не удалось подготовить звуки. Закройте пианино и откройте его снова.';
     }
+    if (!mounted) return;
     setState(() {
       _isLoading = false;
-      _soundsReady = true;
+      _soundsReady = _loadError == null;
     });
+    if (!_usesSoundPool) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _moveToInitialKeys());
+    }
+  }
 
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (_scrollController.hasClients) {
-        _scrollController.jumpTo(900);
-      }
-    });
+  void _moveToInitialKeys() {
+    if (!mounted || !_scrollController.hasClients) return;
+    _scrollController.jumpTo(
+      _initialOffset
+          .clamp(0, _scrollController.position.maxScrollExtent)
+          .toDouble(),
+    );
   }
 
   Future<void> _initAudioSession() async {
@@ -111,69 +146,33 @@ class _PianoPageState extends State<PianoPage> {
   }
 
   Future<void> _prepareSoundsOnce() async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      final already = prefs.getBool('piano_sounds_prepared') ?? false;
-
-      final appDir = await getApplicationDocumentsDirectory();
-      final pianoDir = Directory('${appDir.path}/piano_sounds');
-      if (!await pianoDir.exists()) {
-        await pianoDir.create(recursive: true);
-      }
-
-      if (already) {
-        for (int midi = 21; midi <= 108; midi++) {
-          final file = File('${pianoDir.path}/midi_$midi.mp3');
-          if (await file.exists()) {
-            _preloadedFilePaths[midi] = file.path;
-          }
-        }
-        debugPrint(
-          '✅ Звуки найдены в постоянном кэше (${_preloadedFilePaths.length})',
-        );
-        return;
-      }
-
-      for (int midi = 21; midi <= 108; midi++) {
-        final assetPath = 'assets/sounds/midi_$midi.mp3';
+    final appDir = await getApplicationDocumentsDirectory();
+    final directory = Directory('${appDir.path}/piano_sounds');
+    await directory.create(recursive: true);
+    for (var midi = 21; midi <= 108 && mounted; midi++) {
+      final file = File('${directory.path}/midi_$midi.mp3');
+      if (!await file.exists()) {
+        final bytes = await rootBundle.load('assets/sounds/midi_$midi.mp3');
+        final temporary = File('${file.path}.tmp');
         try {
-          final bytes = await rootBundle.load(assetPath);
-          final file = File('${pianoDir.path}/midi_$midi.mp3');
-          await file.writeAsBytes(bytes.buffer.asUint8List());
-          _preloadedFilePaths[midi] = file.path;
-          _loadedCount = midi - 20;
-          if (mounted) setState(() {});
-        } catch (e) {
-          debugPrint('❌ Ошибка: midi_$midi.mp3 не найден');
-          _loadError = 'Ошибка: midi_$midi.mp3 не найден';
+          await temporary.writeAsBytes(
+            bytes.buffer.asUint8List(bytes.offsetInBytes, bytes.lengthInBytes),
+          );
+          await temporary.rename(file.path);
+        } finally {
+          if (await temporary.exists()) await temporary.delete();
         }
       }
-
-      await prefs.setBool('piano_sounds_prepared', true);
-      debugPrint('✅ Все звуки сохранены в постоянный кэш');
-    } catch (e) {
-      _loadError = 'Ошибка подготовки звуков: $e';
+      _preloadedFilePaths[midi] = file.path;
     }
   }
 
   Future<void> _initPlayerPool() async {
-    _playerPool = List.generate(_visibleNoteCount, (i) => AudioPlayer());
-    for (final player in _playerPool) {
-      try {
-        if (Platform.isAndroid) {
-          await player.setAndroidAudioAttributes(
-            const AndroidAudioAttributes(
-              contentType: AndroidAudioContentType.music,
-              usage: AndroidAudioUsage.media,
-            ),
-          );
-        }
-        await player.setVolume(volume);
-      } catch (e) {
-        debugPrint('Audio setup failed: $e');
-      }
+    for (var index = 0; index < _visibleNoteCount && mounted; index++) {
+      final player = AudioPlayer();
+      _playerPool.add(player);
+      await player.setVolume(volume);
     }
-    debugPrint('✅ Создан пул из $_visibleNoteCount плееров');
   }
 
   void _preloadVisibleNotes() {
@@ -192,11 +191,21 @@ class _PianoPageState extends State<PianoPage> {
     }
   }
 
-  void playNote(NoteModel? note, int tapId) {
-    if (kIsWeb || !_soundsReady || _isLoading || note?.midiNoteNumber == null)
-      return;
+  void playNote(NoteModel? note, int pointer) {
+    if (kIsWeb || note?.midiNoteNumber == null) return;
+    if (!_usesSoundPool && !_soundsReady) return;
 
-    final midi = note!.midiNoteNumber!;
+    final midi = note!.midiNoteNumber;
+    if (_usesSoundPool) {
+      unawaited(
+        _callAndroidPiano('play', {
+          'midi': midi,
+          'pointer': pointer,
+          'volume': volume,
+        }),
+      );
+      return;
+    }
     final startMidi = 21 + _firstNote;
     final index = midi - startMidi;
 
@@ -209,12 +218,33 @@ class _PianoPageState extends State<PianoPage> {
     player.play(); // fire-and-forget, без await!
   }
 
-  Future<void> stopAllNotes() async {
-    if (kIsWeb) return;
-    for (final p in _playerPool) {
-      try {
-        await p.stop();
-      } catch (_) {}
+  Future<void> _callAndroidPiano(
+    String method, [
+    Map<String, Object>? arguments,
+  ]) async {
+    try {
+      await _androidPiano.invokeMethod<void>(method, arguments);
+    } on PlatformException catch (error) {
+      debugPrint('Piano $method failed: $error');
+    }
+  }
+
+  void _handlePointerNote(NoteModel? note, int pointer) {
+    final midi = note?.midiNoteNumber;
+    if (midi == null) {
+      _releasePointer(pointer);
+    } else if (_notesByPointer[pointer] != midi) {
+      setState(() => _notesByPointer[pointer] = midi);
+      playNote(note, pointer);
+    }
+  }
+
+  void _releasePointer(int pointer) {
+    if (_notesByPointer.containsKey(pointer)) {
+      setState(() => _notesByPointer.remove(pointer));
+      if (_usesSoundPool) {
+        unawaited(_callAndroidPiano('releasePointer', {'pointer': pointer}));
+      }
     }
   }
 
@@ -232,12 +262,13 @@ class _PianoPageState extends State<PianoPage> {
 
   Future<void> _loadSettings() async {
     final prefs = await SharedPreferences.getInstance();
-    final screenWidth =
-        MediaQueryData.fromWindow(WidgetsBinding.instance.window).size.width;
+    if (!mounted) return;
+    final screenWidth = MediaQuery.sizeOf(context).width;
     final minW = screenWidth * 3.85;
     final maxW = screenWidth * 7.14;
     double loadedWidth = prefs.getDouble('width') ?? minW;
-    loadedWidth = loadedWidth.toDouble();
+    loadedWidth = loadedWidth.clamp(minW, maxW).toDouble();
+    if (!mounted) return;
 
     setState(() {
       width = loadedWidth;
@@ -256,14 +287,8 @@ class _PianoPageState extends State<PianoPage> {
     return Scaffold(
       appBar: AppBar(
         title: const Text('🎹 Виртуальное пианино'),
-        leading: IconButton(
-          icon: const Icon(Icons.arrow_back),
-          onPressed: () async {
-            await stopAllNotes();
-            if (mounted) Navigator.pop(context);
-          },
-        ),
         actions: [
+          const HelpButton(HelpTopic.piano),
           Builder(
             builder:
                 (ctx) => IconButton(
@@ -276,7 +301,7 @@ class _PianoPageState extends State<PianoPage> {
       drawer: _buildDrawer(context),
       body: Stack(
         children: [
-          if (!_isLoading)
+          if (_soundsReady || (_usesSoundPool && _loadError == null))
             Column(
               children: [
                 Expanded(
@@ -295,49 +320,41 @@ class _PianoPageState extends State<PianoPage> {
                       whiteWidth: width,
                       whiteHeight: height,
                       blackWidthRatio: buttonWidthRatio,
-                      onTapDown: (note, tapId) {
-                        // _playedMidiNotesInCurrentGesture
-                        //     .clear(); // начинаем новое касание
-                        if (note != null) {
-                          _playedMidiNotesInCurrentGesture.add(
-                            note.midiNoteNumber!,
-                          );
-                          playNote(note, tapId);
-                        }
-                        // _lastTouchedNote = note;
-                        // playNote(note, tapId);
-                      },
-                      onTapUpdate: (note, tapId) {
-                        if (note?.midiNoteNumber != null) {
-                          final midi = note!.midiNoteNumber!;
-                          // Проигрываем ТОЛЬКО если нота ещё не звучала в этом жесте
-                          if (!_playedMidiNotesInCurrentGesture.contains(
-                            midi,
-                          )) {
-                            _playedMidiNotesInCurrentGesture.add(midi);
-                            playNote(note, tapId);
-                          }
-                        }
-                        // if (note?.midiNoteNumber !=
-                        //     _lastTouchedNote?.midiNoteNumber) {
-                        //   _lastTouchedNote = note;
-                        //   playNote(note, tapId);
-                        // }
-                      },
-                      onTapUp: (_) {
-                        _playedMidiNotesInCurrentGesture
-                            .clear(); // завершаем жест
-                        // _lastTouchedNote = null;
+                      onTapDown: _handlePointerNote,
+                      onTapUpdate: _handlePointerNote,
+                      onTapUp: _releasePointer,
+                      buttonColors: {
+                        for (final midi in _notesByPointer.values)
+                          midi: const Color(0xFF8C8C8C),
                       },
                     ),
                   ),
                 ),
               ],
             ),
-          if (_isLoading)
-            Container(
-              color: Colors.black54,
-              child: const Center(child: CircularProgressIndicator()),
+          if (!_isLoading && _loadError != null)
+            Center(child: Text(_loadError!, textAlign: TextAlign.center)),
+          if (_isLoading && _usesSoundPool)
+            const Positioned(
+              top: 0,
+              left: 0,
+              right: 0,
+              child: IgnorePointer(
+                child: LinearProgressIndicator(
+                  semanticsLabel: 'Подготавливаем звуки пианино',
+                ),
+              ),
+            )
+          else if (_isLoading)
+            const Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  CircularProgressIndicator(),
+                  SizedBox(height: 12),
+                  Text('Подготавливаем звуки пианино…'),
+                ],
+              ),
             ),
         ],
       ),
@@ -351,9 +368,15 @@ class _PianoPageState extends State<PianoPage> {
 
     return Drawer(
       child: ListView(
+        padding: EdgeInsets.only(top: MediaQuery.paddingOf(context).top + 8),
         children: [
-          const DrawerHeader(
-            child: Text('⚙️ Настройки', style: TextStyle(fontSize: 20)),
+          ListTile(
+            dense: true,
+            leading: const Icon(Icons.settings_outlined),
+            title: Text(
+              'Настройки',
+              style: Theme.of(context).textTheme.titleMedium,
+            ),
           ),
           _dropdownTile(),
           _sliderTile('Высота клавиш', height, 150, 300, 27, (v) {
@@ -362,7 +385,7 @@ class _PianoPageState extends State<PianoPage> {
           }, '${height.toStringAsFixed(0)}'),
           _sliderTile(
             'Ширина клавиатуры',
-            width,
+            width.clamp(minW, maxW).toDouble(),
             minW,
             maxW,
             (maxW).round(),
@@ -473,7 +496,7 @@ class _PianoPageState extends State<PianoPage> {
   void dispose() {
     _scrollController.removeListener(_updateVisibleRange);
     if (!kIsWeb) {
-      stopAllNotes();
+      if (_usesSoundPool) unawaited(_callAndroidPiano('close'));
       for (final p in _playerPool) {
         p.dispose();
       }

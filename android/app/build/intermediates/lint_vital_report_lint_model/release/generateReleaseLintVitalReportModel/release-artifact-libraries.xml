@@ -7,9 +7,6 @@
       name=":@@:shared_preferences_android::release"
       project=":shared_preferences_android"/>
   <library
-      name=":@@:webview_flutter_android::release"
-      project=":webview_flutter_android"/>
-  <library
       name=":@@:audio_session::release"
       project=":audio_session"/>
   <library
@@ -625,19 +622,6 @@
       jars="C:\Users\ivang\.gradle\caches\8.10.2\transforms\afc0303a3bf457d5b24d1ae573f257ee\transformed\browser-1.8.0\jars\classes.jar"
       resolved="androidx.browser:browser:1.8.0"
       folder="C:\Users\ivang\.gradle\caches\8.10.2\transforms\afc0303a3bf457d5b24d1ae573f257ee\transformed\browser-1.8.0"
-      manifest="AndroidManifest.xml"
-      resFolder="res"
-      assetsFolder="assets"
-      lintJar="lint.jar"
-      publicResources="public.txt"
-      symbolFile="R.txt"
-      externalAnnotations="annotations.zip"
-      proguardRules="proguard.txt"/>
-  <library
-      name="androidx.webkit:webkit:1.14.0@aar"
-      jars="C:\Users\ivang\.gradle\caches\8.10.2\transforms\e86345a32224829a405411b220d7196d\transformed\webkit-1.14.0\jars\classes.jar"
-      resolved="androidx.webkit:webkit:1.14.0"
-      folder="C:\Users\ivang\.gradle\caches\8.10.2\transforms\e86345a32224829a405411b220d7196d\transformed\webkit-1.14.0"
       manifest="AndroidManifest.xml"
       resFolder="res"
       assetsFolder="assets"

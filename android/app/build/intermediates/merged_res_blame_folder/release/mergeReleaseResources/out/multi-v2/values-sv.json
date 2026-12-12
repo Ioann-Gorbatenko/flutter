@@ -1,7 +1,7 @@
 {
     "logs": [
         {
-            "outputFile": "com.example.flutter_application_1.app-mergeReleaseResources-56:/values-sv/values-sv.xml",
+            "outputFile": "com.example.flutter_application_1.app-mergeReleaseResources-54:/values-sv/values-sv.xml",
             "map": [
                 {
                     "source": "C:\\Users\\ivang\\.gradle\\caches\\8.10.2\\transforms\\ed04e68e6f17c195f1fc8b997bee4700\\transformed\\jetified-media3-exoplayer-1.4.1\\res\\values-sv\\values-sv.xml",

@@ -13,8 +13,8 @@ android {
         applicationId = "com.example.flutter_application_1" // ID приложения
         minSdk = 21 // Минимальная версия SDK
         targetSdk = 35 // Целевая версия SDK (обновлено до 35)
-        versionCode = 2 // Код версии
-        versionName = "1.0.0" // Название версии
+        versionCode = 3 // Код версии
+        versionName = "1.1.0" // Название версии
 
         // Включение MultiDex, если необходимо
         multiDexEnabled = true

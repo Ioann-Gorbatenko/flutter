@@ -1385,21 +1385,8 @@ library {
   }
 }
 library {
-  maven_library {
-    groupId: "androidx.webkit"
-    artifactId: "webkit"
-    version: "1.14.0"
-  }
   digests {
-    sha256: "&V\004xn\241\311g\236?\206\017\177\023\a#u\301A\364m\271\t.\330\357^\315Y\232Qm"
-  }
-  repo_index {
-    value: 1
-  }
-}
-library {
-  digests {
-    sha256: "Df\315\242\214\251\t\244\201^\021%\301\263\257\231F6\025DHn:96S\036C\003\326j5"
+    sha256: "]F\236DfA\217]7\357R\ti\244\236\277\366\n\205\357\016n\024\\\257S\310&q\276\321\272"
   }
 }
 library_dependencies {
@@ -2223,13 +2210,6 @@ library_dependencies {
   library_dep_index: 18
   library_dep_index: 16
 }
-library_dependencies {
-  library_index: 109
-  library_dep_index: 8
-  library_dep_index: 14
-  library_dep_index: 13
-  library_dep_index: 43
-}
 module_dependencies {
   module_name: "base"
   dependency_index: 0
@@ -2251,21 +2231,10 @@ module_dependencies {
   dependency_index: 13
   dependency_index: 108
   dependency_index: 109
-  dependency_index: 110
 }
 repositories {
   maven_repo {
     url: "https://storage.googleapis.com/download.flutter.io"
-  }
-}
-repositories {
-  maven_repo {
-    url: "https://dl.google.com/dl/android/maven2/"
-  }
-}
-repositories {
-  maven_repo {
-    url: "https://repo.maven.apache.org/maven2/"
   }
 }
 repositories {

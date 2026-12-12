@@ -1,3 +1,6 @@
+import '../services/user_error_message.dart';
+import '../services/catalog_availability.dart';
+import 'catalog_indicators.dart';
 // lib/screens/music_details_screen.dart
 import 'dart:async';
 import 'package:flutter/material.dart';
@@ -20,7 +23,25 @@ class _MusicDetailsScreenState extends State<MusicDetailsScreen> {
   String? _currentTrackUrl;
   String? _expandedTrackUrl;
   bool _isPlaying = false;
+  String? _loadingUrl;
   StreamSubscription<Duration>? _positionSubscription;
+  CatalogAvailability _offline = const CatalogAvailability();
+  final _fetchedUrls = <String>{};
+
+  @override
+  void initState() {
+    super.initState();
+    _loadOfflineStatus();
+  }
+
+  Future<void> _loadOfflineStatus() async {
+    try {
+      final status = await CatalogAvailability.read();
+      if (mounted) setState(() => _offline = status);
+    } catch (error) {
+      debugPrint('Could not scan offline files: $error');
+    }
+  }
 
   @override
   void dispose() {
@@ -29,7 +50,8 @@ class _MusicDetailsScreenState extends State<MusicDetailsScreen> {
     super.dispose();
   }
 
-  Future<void> _playTrack(String url, String title, String fileName) async {
+  Future<void> _playTrack(String url, List<String> legacy) async {
+    if (_loadingUrl != null) return;
     if (_currentTrackUrl == url) {
       // Toggle play/pause — СНАЧАЛА обновляем UI
       if (_isPlaying) {
@@ -42,14 +64,13 @@ class _MusicDetailsScreenState extends State<MusicDetailsScreen> {
       return;
     }
 
-    // Новый трек
-    if (_isPlaying) {
-      await _player.pause();
-    }
-    _positionSubscription?.cancel();
-
+    setState(() => _loadingUrl = url);
     try {
-      final file = await AudioCacheService.getAudioFile(url, fileName);
+      if (_isPlaying) await _player.pause();
+      _positionSubscription?.cancel();
+      final file = await AudioCacheService.getAudioFile(url, legacy: legacy);
+      if (!mounted) return;
+      setState(() => _fetchedUrls.add(url));
       await _player.setFilePath(file.path);
       final newDuration = _player.duration ?? Duration.zero;
 
@@ -57,6 +78,7 @@ class _MusicDetailsScreenState extends State<MusicDetailsScreen> {
 
       // Обновляем UI СРАЗУ
       setState(() {
+        _loadingUrl = null;
         _currentTrackUrl = url;
         _expandedTrackUrl = url;
         _isPlaying = true;
@@ -73,10 +95,13 @@ class _MusicDetailsScreenState extends State<MusicDetailsScreen> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Ошибка: ${e.toString().substring(0, 80)}...'),
+            content: Text(
+              userErrorMessage(e, 'Не удалось воспроизвести запись'),
+            ),
           ),
         );
         setState(() {
+          if (_loadingUrl == url) _loadingUrl = null;
           _isPlaying = false;
           _expandedTrackUrl = null;
           _currentTrackUrl = null;
@@ -138,42 +163,75 @@ class _MusicDetailsScreenState extends State<MusicDetailsScreen> {
                 entry.value.map((audioItem) {
                   final title = audioItem['title'] as String? ?? 'Без названия';
                   final url = (audioItem['url'] as String?)?.trim() ?? '';
-                  final itemId = widget.item['id'] as String? ?? 'unknown_item';
-                  final audioId = audioItem['id'] as String? ?? 'unknown_audio';
-                  final fileName = '${itemId}_$audioId.mp3';
-
+                  final legacy = AudioCacheService.legacyNames(
+                    widget.item['id'],
+                    widget.item['title'],
+                    audioItem['id'],
+                  );
                   final isCurrent = _currentTrackUrl == url;
                   final isExpanded = _expandedTrackUrl == url;
+                  final isOffline =
+                      _fetchedUrls.contains(url) ||
+                      _offline.hasTrack(widget.item, audioItem);
 
                   return Column(
                     children: [
                       ListTile(
                         title: Text(title),
-                        leading: IconButton(
-                          icon: Icon(
-                            isCurrent && _isPlaying
-                                ? Icons.pause
-                                : Icons.play_arrow,
-                            color:
-                                isCurrent
-                                    ? Theme.of(context).primaryColor
-                                    : null,
-                          ),
-                          onPressed:
-                              url.isEmpty
-                                  ? null
-                                  : () => _playTrack(url, title, fileName),
-                        ),
-                        trailing:
-                            isExpanded
-                                ? Text(
-                                  '${_position.inMinutes}:${(_position.inSeconds % 60).toString().padLeft(2, '0')}'
-                                  ' / '
-                                  '${_duration.inMinutes}:${(_duration.inSeconds % 60).toString().padLeft(2, '0')}',
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    color: Colors.grey,
+                        leading:
+                            _loadingUrl == url
+                                ? const SizedBox.square(
+                                  dimension: 48,
+                                  child: Center(
+                                    child: SizedBox.square(
+                                      dimension: 20,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                        semanticsLabel: 'Открываем запись',
+                                      ),
+                                    ),
                                   ),
+                                )
+                                : IconButton(
+                                  icon: Icon(
+                                    isCurrent && _isPlaying
+                                        ? Icons.pause
+                                        : Icons.play_arrow,
+                                    color:
+                                        isCurrent
+                                            ? Theme.of(context).primaryColor
+                                            : null,
+                                  ),
+                                  onPressed:
+                                      url.isEmpty || _loadingUrl != null
+                                          ? null
+                                          : () => _playTrack(url, legacy),
+                                ),
+                        trailing:
+                            isExpanded || isOffline
+                                ? Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    if (isOffline)
+                                      const OfflineMark(
+                                        'Запись доступна офлайн',
+                                      ),
+                                    if (isExpanded && isOffline)
+                                      const SizedBox(width: 8),
+                                    if (isExpanded)
+                                      Text(
+                                        '${_position.inMinutes}:${(_position.inSeconds % 60).toString().padLeft(2, '0')}'
+                                        ' / '
+                                        '${_duration.inMinutes}:${(_duration.inSeconds % 60).toString().padLeft(2, '0')}',
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          color:
+                                              Theme.of(
+                                                context,
+                                              ).colorScheme.onSurfaceVariant,
+                                        ),
+                                      ),
+                                  ],
                                 )
                                 : null,
                       ),

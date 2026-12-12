@@ -1,5 +1,7 @@
 // lib/screens/music_selector_screen.dart
 import 'package:flutter/material.dart';
+import '../services/catalog_availability.dart';
+import 'catalog_indicators.dart';
 
 /// Экран выбора аудиотрека для нот
 /// Открывается свайпом влево на странице нот
@@ -7,8 +9,15 @@ import 'package:flutter/material.dart';
 class MusicSelectorScreen extends StatelessWidget {
   final List<Map<String, dynamic>> tracks;
   final String noteTitle;
+  final Object? noteId;
+  final CatalogAvailability offline;
 
-  const MusicSelectorScreen({required this.tracks, required this.noteTitle});
+  const MusicSelectorScreen({
+    required this.tracks,
+    required this.noteTitle,
+    this.noteId,
+    this.offline = const CatalogAvailability(),
+  });
 
   String _typeTitle(String type) {
     switch (type) {
@@ -41,7 +50,6 @@ class MusicSelectorScreen extends StatelessWidget {
           onPressed: () => Navigator.pop(context, null),
           tooltip: 'Отмена',
         ),
-        backgroundColor: Theme.of(context).primaryColor,
       ),
       body:
           tracks.isEmpty
@@ -51,14 +59,18 @@ class MusicSelectorScreen extends StatelessWidget {
                   child: Column(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
-                      Icon(Icons.music_off, size: 64, color: Colors.grey[400]),
+                      Icon(
+                        Icons.music_off,
+                        size: 64,
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
+                      ),
                       SizedBox(height: 16),
                       Text(
                         'Аудио отсутствует',
                         style: TextStyle(
                           fontSize: 18,
                           fontWeight: FontWeight.bold,
-                          color: Colors.grey[600],
+                          color: Theme.of(context).colorScheme.onSurfaceVariant,
                         ),
                       ),
                       SizedBox(height: 8),
@@ -80,7 +92,7 @@ class MusicSelectorScreen extends StatelessWidget {
                       style: TextStyle(
                         fontSize: 15,
                         fontWeight: FontWeight.w500,
-                        color: Colors.grey[700],
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
                       ),
                       textAlign: TextAlign.center,
                     ),
@@ -142,7 +154,9 @@ class MusicSelectorScreen extends StatelessWidget {
                                               indexInGroup ==
                                                       entry.value.length - 1
                                                   ? Colors.transparent
-                                                  : Colors.grey[200]!,
+                                                  : Theme.of(context)
+                                                      .colorScheme
+                                                      .surfaceContainerHighest,
                                           width: 1,
                                         ),
                                       ),
@@ -185,17 +199,32 @@ class MusicSelectorScreen extends StatelessWidget {
                                                   _typeTitle(type),
                                                   style: TextStyle(
                                                     fontSize: 12,
-                                                    color: Colors.grey[600],
+                                                    color:
+                                                        Theme.of(context)
+                                                            .colorScheme
+                                                            .onSurfaceVariant,
                                                   ),
                                                   maxLines: 1,
                                                 ),
                                             ],
                                           ),
                                         ),
+                                        if (offline.hasTrack({
+                                          'id': noteId,
+                                          'title': noteTitle,
+                                        }, track)) ...[
+                                          const OfflineMark(
+                                            'Запись доступна офлайн',
+                                          ),
+                                          const SizedBox(width: 8),
+                                        ],
                                         Icon(
                                           Icons.arrow_forward_ios,
                                           size: 16,
-                                          color: Colors.grey[400],
+                                          color:
+                                              Theme.of(
+                                                context,
+                                              ).colorScheme.onSurfaceVariant,
                                         ),
                                       ],
                                     ),

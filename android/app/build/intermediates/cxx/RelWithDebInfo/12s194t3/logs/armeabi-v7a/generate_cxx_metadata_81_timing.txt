@@ -55,3 +55,18 @@ generate_cxx_metadata
   write-metadata-json-to-file 16ms
 generate_cxx_metadata completed in 353ms
 
+# C/C++ build system timings
+generate_cxx_metadata
+  [gap of 63ms]
+  create-invalidation-state 118ms
+  [gap of 108ms]
+  write-metadata-json-to-file 38ms
+  [gap of 19ms]
+generate_cxx_metadata completed in 346ms
+
+# C/C++ build system timings
+generate_cxx_metadata
+  create-invalidation-state 16ms
+  [gap of 58ms]
+generate_cxx_metadata completed in 78ms
+

@@ -51,9 +51,6 @@
 -keep class j$.util.concurrent.ThreadLocalRandom {
   public static j$.util.concurrent.ThreadLocalRandom current();
 }
--keep class j$.util.function.Consumer$-CC {
-  public static java.util.function.Consumer $default$andThen(java.util.function.Consumer,java.util.function.Consumer);
-}
 -keep class j$.util.function.Predicate$-CC {
   public static java.util.function.Predicate $default$and(java.util.function.Predicate,java.util.function.Predicate);
   public static java.util.function.Predicate $default$negate(java.util.function.Predicate);
@@ -71,7 +68,6 @@
   public boolean anyMatch(java.util.function.Predicate);
 }
 -keep interface java.util.function.BiConsumer {
-  public void accept(java.lang.Object,java.lang.Object);
 }
 -keep interface java.util.function.BiFunction {
 }

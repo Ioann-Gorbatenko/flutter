@@ -1,6 +1,13 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
-import 'package:flutter_application_1/screens/support_chat_screen.dart';
+import '../services/concert_reminders.dart';
+import 'concert_reminder_settings.dart';
+import 'downloads_screen.dart';
+import 'help_screen.dart';
+import 'music_screen.dart';
+import 'piano_route.dart';
+import 'schedule_screen.dart';
+import 'sheet_music_screen.dart';
 import 'package:flutter_application_1/screens/theme_provider.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -24,9 +31,11 @@ class _SettingsSupportScreenState extends State<SettingsSupportScreen> {
     if (await canLaunch(url)) {
       await launch(url);
     } else {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text('Не удалось открыть URL: $url')));
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: const Text('Не удалось открыть ссылку. Попробуйте ещё раз.'),
+        ),
+      );
     }
   }
 
@@ -39,9 +48,47 @@ class _SettingsSupportScreenState extends State<SettingsSupportScreen> {
     }
   }
 
-  @override
-  void initState() {
-    super.initState();
+  Future<void> _writeToDirector() async {
+    final uri = Uri.https('t.me', '/vanyagorbatenko63');
+    try {
+      if (await launchUrl(uri, mode: LaunchMode.externalApplication)) return;
+    } catch (error) {
+      debugPrint('Failed to open Telegram: $error');
+    }
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Не удалось открыть Telegram. Попробуйте ещё раз.'),
+      ),
+    );
+  }
+
+  void _openHelp() {
+    Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder:
+            (helpContext) => HelpScreen(
+              onOpenSection: (topic) {
+                if (topic == HelpTopic.piano) {
+                  openPiano(helpContext);
+                  return;
+                }
+                Navigator.of(helpContext).push<void>(
+                  MaterialPageRoute(
+                    builder:
+                        (_) => switch (topic) {
+                          HelpTopic.notes => SheetMusicScreen(),
+                          HelpTopic.music => MusicScreen(),
+                          HelpTopic.schedule => ScheduleScreen(),
+                          HelpTopic.piano =>
+                            throw StateError('Handled by openPiano'),
+                        },
+                  ),
+                );
+              },
+            ),
+      ),
+    );
   }
 
   @override
@@ -63,30 +110,27 @@ class _SettingsSupportScreenState extends State<SettingsSupportScreen> {
               themeProvider.toggleTheme();
             },
           ),
-          // ListTile(
-          //   title: Text(
-          //     'О приложении',
-          //     style: TextStyle(
-          //       color: Theme.of(context).textTheme.bodyLarge?.color,
-          //     ),
-          //   ),
-          //   onTap: () {
-          //     // Логика для страницы "О приложении"
-          //   },
-          //   trailing: Icon(
-          //     Icons.info,
-          //     color: Theme.of(context).iconTheme.color,
-          //   ),
-          // ),
+          if (ConcertReminders.supported) const ConcertReminderSettings(),
           ListTile(
-            title: Text('Чат с поддержкой'),
-            trailing: Icon(Icons.chat),
-            onTap: () {
-              Navigator.push(
-                context,
-                MaterialPageRoute(builder: (context) => SupportChatScreen()),
-              );
-            },
+            leading: const Icon(Icons.download_done_outlined),
+            title: const Text('Скачанные материалы'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap:
+                () => Navigator.of(context).push<void>(
+                  MaterialPageRoute(builder: (_) => const DownloadsScreen()),
+                ),
+          ),
+          ListTile(
+            leading: const Icon(Icons.help_outline),
+            title: const Text('Помощь по приложению'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: _openHelp,
+          ),
+          ListTile(
+            leading: const Icon(Icons.send_outlined),
+            title: const Text('Написать руководителю'),
+            subtitle: const Text('Откроется Telegram'),
+            onTap: _writeToDirector,
           ),
           ListTile(
             title: Text('VK'),

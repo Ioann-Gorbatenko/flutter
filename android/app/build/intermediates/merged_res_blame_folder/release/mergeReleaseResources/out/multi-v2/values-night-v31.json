@@ -1,7 +1,7 @@
 {
     "logs": [
         {
-            "outputFile": "com.example.flutter_application_1.app-mergeReleaseResources-56:/values-night-v31/values-night-v31.xml",
+            "outputFile": "com.example.flutter_application_1.app-mergeReleaseResources-54:/values-night-v31/values-night-v31.xml",
             "map": [
                 {
                     "source": "C:\\Users\\ivang\\Desktop\\flutter_application_1\\android\\app\\src\\main\\res\\values-night-v31\\styles.xml",

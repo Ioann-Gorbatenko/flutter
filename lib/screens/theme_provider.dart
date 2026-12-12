@@ -42,7 +42,7 @@ class ThemeProvider with ChangeNotifier {
     ),
 
     // Текст
-    textTheme: TextTheme(
+    textTheme: ThemeData.light(useMaterial3: true).textTheme.copyWith(
       bodyLarge: TextStyle(
         color: Colors.black87,
         fontSize: 16,
@@ -60,7 +60,10 @@ class ThemeProvider with ChangeNotifier {
         color: Colors.grey[700],
         fontSize: 16,
       ), // Подзаголовки
-      labelLarge: TextStyle(color: Colors.white, fontSize: 16), // Текст кнопок
+      labelLarge: const TextStyle(
+        color: Colors.black87,
+        fontSize: 16,
+      ), // Текст кнопок
     ),
 
     // Кнопки
@@ -102,7 +105,7 @@ class ThemeProvider with ChangeNotifier {
         ), // Акцентная граница
       ),
       labelStyle: TextStyle(color: Colors.grey[700]), // Цвет текста метки
-      hintStyle: TextStyle(color: Colors.grey[500]), // Цвет текста подсказки
+      hintStyle: TextStyle(color: Colors.grey[700]), // Цвет текста подсказки
     ),
 
     // Иконки
@@ -148,7 +151,7 @@ class ThemeProvider with ChangeNotifier {
     ),
 
     // Текст
-    textTheme: TextTheme(
+    textTheme: ThemeData.dark(useMaterial3: true).textTheme.copyWith(
       bodyLarge: TextStyle(color: Colors.white, fontSize: 16), // Основной текст
       bodyMedium: TextStyle(
         color: Colors.white,
@@ -205,7 +208,7 @@ class ThemeProvider with ChangeNotifier {
         ), // Акцентная граница
       ),
       labelStyle: TextStyle(color: Colors.grey[300]), // Цвет текста метки
-      hintStyle: TextStyle(color: Colors.grey[500]), // Цвет текста подсказки
+      hintStyle: TextStyle(color: Colors.grey[300]), // Цвет текста подсказки
     ),
 
     // Иконки

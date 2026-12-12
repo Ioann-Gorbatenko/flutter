@@ -1,3 +1,5 @@
+import '../services/user_error_message.dart';
+import '../services/catalog_availability.dart';
 // lib/screens/pdf_viewer_screen.dart
 import 'dart:async';
 import 'package:flutter/cupertino.dart';
@@ -12,12 +14,14 @@ import 'package:flutter_application_1/screens/music_selector_screen.dart';
 class PDFViewerScreen extends StatefulWidget {
   final String pdfPath;
   final String title;
+  final Object? itemId;
   final List<Map<String, dynamic>> audioTracks;
 
   const PDFViewerScreen({
     required this.pdfPath,
     required this.title,
     required this.audioTracks,
+    this.itemId,
   });
 
   @override
@@ -34,7 +38,10 @@ class _PDFViewerScreenState extends State<PDFViewerScreen> {
   Map<String, dynamic>? _selectedTrack;
   bool _isPlaying = false;
   bool _isBuffering = false;
+  bool _isOpeningTrack = false;
+  bool get _trackBusy => _isOpeningTrack || _isBuffering;
   bool _showMiniPlayer = false;
+  bool _pdfFailed = false;
 
   Duration _position = Duration.zero;
   Duration _duration = Duration.zero;
@@ -82,7 +89,7 @@ class _PDFViewerScreenState extends State<PDFViewerScreen> {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
               content: Text(
-                'Ошибка воспроизведения: ${error.toString().substring(0, 80)}',
+                userErrorMessage(error, 'Не удалось воспроизвести запись'),
               ),
               backgroundColor: Colors.red,
               duration: Duration(seconds: 3),
@@ -96,7 +103,9 @@ class _PDFViewerScreenState extends State<PDFViewerScreen> {
 
   /// Загружает и воспроизводит выбранный трек
   Future<void> _loadAndPlayTrack(Map<String, dynamic> track) async {
-    final trackId = track['id'] as String? ?? '';
+    if (_isOpeningTrack) return;
+    final trackUrl = (track['url'] as String?)?.trim() ?? '';
+    final trackId = trackUrl;
 
     // Проверка: если выбран тот же трек и плеер свёрнут — просто разворачиваем
     if (_currentTrackId == trackId && !_showMiniPlayer) {
@@ -110,14 +119,9 @@ class _PDFViewerScreenState extends State<PDFViewerScreen> {
       return;
     }
 
-    // Останавливаем текущее воспроизведение
-    if (_isPlaying) {
-      await _audioPlayer.pause();
-    }
-    _positionSubscription?.cancel();
-
+    final wasPlaying = _isPlaying;
     setState(() {
-      _isBuffering = true;
+      _isOpeningTrack = true;
       _selectedTrack = track;
       _currentTrackId = trackId;
       // Показываем мини-плеер СРАЗУ, до загрузки аудио
@@ -125,42 +129,26 @@ class _PDFViewerScreenState extends State<PDFViewerScreen> {
     });
 
     try {
-      final trackUrl = (track['url'] as String?)?.trim();
-      final trackTitle = track['title'] as String? ?? 'Без названия';
-      final itemId = widget.title;
-      final audioId =
-          track['id'] as String? ??
-          'audio_${DateTime.now().millisecondsSinceEpoch}';
-
-      // Формируем безопасное имя файла
-      final safeTitle = itemId.replaceAll(RegExp(r'[<>:"/\\|?*]'), '_');
-      final fileName = '${safeTitle}_$audioId.mp3';
-
-      // Загружаем файл через существующий сервис кэширования
+      if (wasPlaying) await _audioPlayer.pause();
+      _positionSubscription?.cancel();
       final file = await AudioCacheService.getAudioFile(
-        trackUrl ?? '',
-        fileName,
+        trackUrl,
+        legacy: AudioCacheService.legacyNames(
+          widget.itemId,
+          widget.title,
+          track['id'],
+        ),
       );
-
-      // Устанавливаем аудио источник
+      if (!mounted) return;
       await _audioPlayer.setFilePath(file.path);
-
-      // Запускаем воспроизведение
+      if (!mounted) return;
+      setState(() => _isOpeningTrack = false);
       await _audioPlayer.play();
-
-      // Убираем индикатор загрузки
-      if (mounted) {
-        setState(() {
-          _isBuffering = false;
-        });
-      }
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text(
-              'Не удалось загрузить аудио: ${e.toString().substring(0, 80)}',
-            ),
+            content: Text(userErrorMessage(e, 'Не удалось загрузить запись')),
             backgroundColor: Colors.red,
             duration: Duration(seconds: 3),
           ),
@@ -178,6 +166,7 @@ class _PDFViewerScreenState extends State<PDFViewerScreen> {
       _showMiniPlayer = false;
       _isPlaying = false;
       _isBuffering = false;
+      _isOpeningTrack = false;
       _position = Duration.zero;
       _duration = Duration.zero;
     });
@@ -199,6 +188,13 @@ class _PDFViewerScreenState extends State<PDFViewerScreen> {
 
   /// Открывает экран выбора музыки
   Future<void> _openMusicSelector() async {
+    var offline = const CatalogAvailability();
+    try {
+      offline = await CatalogAvailability.read();
+    } catch (error) {
+      debugPrint('Could not scan offline files: $error');
+    }
+    if (!mounted) return;
     // Используем CupertinoPageRoute для гарантии работы свайпа "назад"
     final selectedTrack = await Navigator.push(
       context,
@@ -208,12 +204,14 @@ class _PDFViewerScreenState extends State<PDFViewerScreen> {
             (context) => MusicSelectorScreen(
               tracks: widget.audioTracks,
               noteTitle: widget.title,
+              noteId: widget.itemId,
+              offline: offline,
             ),
       ),
     );
 
     // Если трек выбран — загружаем и воспроизводим
-    if (selectedTrack != null) {
+    if (mounted && selectedTrack != null) {
       await _loadAndPlayTrack(selectedTrack);
     }
   }
@@ -278,12 +276,15 @@ class _PDFViewerScreenState extends State<PDFViewerScreen> {
                         ),
                         maxLines: 1,
                       ),
-                      if (trackType.isNotEmpty)
+                      if (_trackBusy || trackType.isNotEmpty)
                         Text(
-                          _getTrackTypeLabel(trackType),
+                          _trackBusy
+                              ? 'Открываем запись…'
+                              : _getTrackTypeLabel(trackType),
                           style: TextStyle(
                             fontSize: 11,
-                            color: Colors.grey[600],
+                            color:
+                                Theme.of(context).colorScheme.onSurfaceVariant,
                             fontWeight: FontWeight.w500,
                           ),
                           maxLines: 1,
@@ -293,7 +294,15 @@ class _PDFViewerScreenState extends State<PDFViewerScreen> {
                 ),
 
                 // Кнопка воспроизведения/паузы
-                if (!_isBuffering)
+                if (_trackBusy)
+                  const Padding(
+                    padding: EdgeInsets.all(10),
+                    child: SizedBox.square(
+                      dimension: 20,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    ),
+                  )
+                else
                   Material(
                     color: Colors.transparent,
                     child: InkWell(
@@ -308,17 +317,6 @@ class _PDFViewerScreenState extends State<PDFViewerScreen> {
                         ),
                       ),
                     ),
-                  )
-                else
-                  SizedBox(
-                    width: 30,
-                    height: 30,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2.5,
-                      valueColor: AlwaysStoppedAnimation<Color>(
-                        Theme.of(context).primaryColor,
-                      ),
-                    ),
                   ),
 
                 SizedBox(width: 12),
@@ -328,7 +326,7 @@ class _PDFViewerScreenState extends State<PDFViewerScreen> {
                   '${_formatDuration(_position)} / ${_formatDuration(_duration)}',
                   style: TextStyle(
                     fontSize: 12,
-                    color: Colors.grey[700],
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
                     fontWeight: FontWeight.w600,
                   ),
                 ),
@@ -337,7 +335,7 @@ class _PDFViewerScreenState extends State<PDFViewerScreen> {
 
                 // Кнопка сворачивания плеера
                 Material(
-                  color: Colors.grey[200],
+                  color: Theme.of(context).colorScheme.surfaceContainerHighest,
                   borderRadius: BorderRadius.circular(14),
                   child: InkWell(
                     onTap: () {
@@ -349,7 +347,7 @@ class _PDFViewerScreenState extends State<PDFViewerScreen> {
                       child: Icon(
                         Icons.expand_more,
                         size: 18,
-                        color: Colors.grey[700],
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
                       ),
                     ),
                   ),
@@ -359,7 +357,7 @@ class _PDFViewerScreenState extends State<PDFViewerScreen> {
           ),
 
           // Ползунок промотки
-          if (!_isBuffering)
+          if (!_trackBusy)
             Padding(
               padding: EdgeInsets.symmetric(horizontal: 16.0, vertical: 8.0),
               child: Slider(
@@ -439,28 +437,42 @@ class _PDFViewerScreenState extends State<PDFViewerScreen> {
               Expanded(
                 child: Stack(
                   children: [
-                    // PDF View
-                    PDFView(
-                      filePath: widget.pdfPath,
-                      enableSwipe: true,
-                      swipeHorizontal: false,
-                      autoSpacing: false,
-                      pageFling: false,
-                      pageSnap: false,
-                      fitPolicy: FitPolicy.BOTH,
-                      onRender: (pages) {
-                        print('PDF отрендерен, количество страниц: $pages');
-                      },
-                      onError: (error) {
-                        print('Ошибка при загрузке PDF: $error');
-                      },
-                      onPageError: (page, error) {
-                        print('Ошибка на странице $page: $error');
-                      },
-                      onViewCreated: (PDFViewController controller) {
-                        print('PDFView создан');
-                      },
-                    ),
+                    if (_pdfFailed)
+                      const Center(
+                        child: Padding(
+                          padding: EdgeInsets.all(24),
+                          child: Text(
+                            'Не удалось открыть PDF. Попробуйте скачать ноты заново.',
+                            textAlign: TextAlign.center,
+                          ),
+                        ),
+                      )
+                    else
+                      PDFView(
+                        filePath: widget.pdfPath,
+                        enableSwipe: true,
+                        swipeHorizontal: false,
+                        autoSpacing: false,
+                        pageFling: false,
+                        pageSnap: false,
+                        fitPolicy: FitPolicy.BOTH,
+                        onError: (error) {
+                          debugPrint('PDF load failed: $error');
+                          if (mounted) setState(() => _pdfFailed = true);
+                        },
+                        onPageError: (page, error) {
+                          debugPrint('PDF page $page failed: $error');
+                          if (mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text(
+                                  'Не удалось показать одну из страниц PDF.',
+                                ),
+                              ),
+                            );
+                          }
+                        },
+                      ),
                   ],
                 ),
               ),

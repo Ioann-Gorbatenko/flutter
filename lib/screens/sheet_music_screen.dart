@@ -1,8 +1,14 @@
+import '../services/catalog_availability.dart';
+import '../services/catalog_pins.dart';
+import 'catalog_indicators.dart';
+import '../services/user_error_message.dart';
+import 'choir_basics_screen.dart';
+import 'help_screen.dart';
 // lib/screens/sheet_music_screen.dart
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/material.dart';
-import 'package:path_provider/path_provider.dart';
+import '../services/pdf_cache_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter_application_1/screens/pdf_viewer_screen.dart';
 import 'package:flutter_application_1/services/yandex_disk_service.dart';
@@ -22,6 +28,8 @@ class _SheetMusicScreenState extends State<SheetMusicScreen>
   int _downloadedCount = 0;
   int _totalCount = 0;
 
+  CatalogAvailability _offline = const CatalogAvailability();
+
   late AnimationController _rotationController;
 
   // 🔥 Убраны лишние пробелы в URL
@@ -36,10 +44,35 @@ class _SheetMusicScreenState extends State<SheetMusicScreen>
       duration: Duration(seconds: 2),
     )..repeat();
     _loadCachedNotes();
+    CatalogPins.keys.addListener(_pinsChanged);
+    _loadPins();
+    _refreshOffline();
+  }
+
+  void _pinsChanged() {
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _loadPins() async {
+    try {
+      await CatalogPins.load();
+    } catch (error) {
+      debugPrint('Could not read library pins: $error');
+    }
+  }
+
+  Future<void> _refreshOffline() async {
+    try {
+      final status = await CatalogAvailability.read();
+      if (mounted) setState(() => _offline = status);
+    } catch (error) {
+      debugPrint('Could not scan offline files: $error');
+    }
   }
 
   @override
   void dispose() {
+    CatalogPins.keys.removeListener(_pinsChanged);
     _rotationController.dispose();
     super.dispose();
   }
@@ -52,7 +85,7 @@ class _SheetMusicScreenState extends State<SheetMusicScreen>
     return utf8.decode(bytes);
   }
 
-  Future<void> _fetchAndDownloadNotesFromDisk() async {
+  Future<bool> _fetchAndDownloadNotesFromDisk() async {
     setState(() => _isLoadingJson = true);
     try {
       final jsonStr = await _loadJsonFromYandexDisk();
@@ -85,12 +118,16 @@ class _SheetMusicScreenState extends State<SheetMusicScreen>
           _notes = List.from(notes);
         });
       }
+      return true;
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text('Ошибка загрузки нот: $e')));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(userErrorMessage(e, 'Не удалось обновить ноты')),
+          ),
+        );
       }
+      return false;
     } finally {
       if (mounted) setState(() => _isLoadingJson = false);
     }
@@ -138,7 +175,6 @@ class _SheetMusicScreenState extends State<SheetMusicScreen>
     if (pdfUrl == null || pdfUrl.isEmpty) return;
 
     final title = note['title'] as String? ?? note['id'].toString();
-    final safeTitle = title.replaceAll(RegExp(r'[<>:"/\\|?*]'), '_');
 
     // Получаем аудиотреки из ноты
     final audioTracks =
@@ -147,81 +183,88 @@ class _SheetMusicScreenState extends State<SheetMusicScreen>
             .toList() ??
         [];
 
-    final dir = await getApplicationDocumentsDirectory();
-    final pdfDir = Directory('${dir.path}/pdf');
-    await pdfDir.create(recursive: true);
-    final file = File('${pdfDir.path}/$safeTitle.pdf');
-
-    // Показываем диалог загрузки БЕЗ сохранения контекста
-    showDialog(
+    final navigator = Navigator.of(context);
+    final loading = DialogRoute<void>(
       context: context,
       barrierDismissible: false,
       builder:
-          (ctx) => AlertDialog(
-            title: Text('Загрузка...'),
-            content: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                CircularProgressIndicator(),
-                SizedBox(height: 16),
-                Text('Загружаем "$title"...'),
-              ],
+          (context) => PopScope(
+            canPop: false,
+            child: AlertDialog(
+              scrollable: true,
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      CircleAvatar(
+                        backgroundColor:
+                            Theme.of(context).colorScheme.primaryContainer,
+                        foregroundColor:
+                            Theme.of(context).colorScheme.onPrimaryContainer,
+                        child: const Icon(Icons.picture_as_pdf_outlined),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Text(
+                          'Открываем ноты',
+                          style: Theme.of(context).textTheme.titleMedium,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  Text(title, style: Theme.of(context).textTheme.bodyMedium),
+                  const SizedBox(height: 16),
+                  const LinearProgressIndicator(
+                    borderRadius: BorderRadius.all(Radius.circular(4)),
+                    semanticsLabel: 'Открываем партитуру',
+                  ),
+                ],
+              ),
             ),
           ),
     );
-
+    navigator.push(loading);
+    File? file;
     try {
-      // Загружаем PDF если его нет
-      if (!(await file.exists())) {
-        final bytes = await YandexDiskService.downloadFileBytes(pdfUrl);
-        await file.writeAsBytes(bytes);
-      }
-
-      // Закрываем диалог
-      Navigator.pop(context);
-
-      // Переходим к просмотру
-      if (mounted) {
-        await Navigator.push(
-          context,
-          MaterialPageRoute(
-            // MaterialPageRoute для списка → ноты (свайп возврата работает)
-            builder:
-                (_) => PDFViewerScreen(
-                  pdfPath: file.path,
-                  title: title,
-                  audioTracks: audioTracks,
-                ),
-          ),
-        );
-      }
-    } catch (e) {
-      // Закрываем диалог при ошибке
-      Navigator.pop(context);
-
+      file = await PdfCacheService.getFile(note);
+    } catch (error) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text(
-              'Не удалось загрузить ноты: ${e.toString().substring(0, 80)}...',
-            ),
-            backgroundColor: Colors.red,
+            content: Text(userErrorMessage(error, 'Не удалось открыть ноты')),
           ),
         );
       }
+    } finally {
+      if (loading.isActive) navigator.removeRoute(loading);
     }
+
+    if (!mounted || file == null) return;
+    final path = file.path;
+    await navigator.push<void>(
+      MaterialPageRoute(
+        builder:
+            (_) => PDFViewerScreen(
+              pdfPath: path,
+              title: title,
+              audioTracks: audioTracks,
+              itemId: note['id'],
+            ),
+      ),
+    );
+    if (mounted) await _refreshOffline();
   }
 
   Future<void> _downloadAllPDFs() async {
     if (_originalNotes.isEmpty) return;
 
-    final dir = await getApplicationDocumentsDirectory();
-    final pdfDir = Directory('${dir.path}/pdf');
-    await pdfDir.create(recursive: true);
-
     int total = _originalNotes.length;
     int completed = 0;
-    List<String> errors = [];
+    var failures = 0;
+    Object? firstError;
 
     // Включаем прогресс-индикатор на основном экране
     if (mounted) {
@@ -232,31 +275,11 @@ class _SheetMusicScreenState extends State<SheetMusicScreen>
     }
 
     for (final note in _originalNotes) {
-      final pdfUrl = (note['pdfUrl'] as String?)?.trim();
-      if (pdfUrl == null || pdfUrl.isEmpty) {
-        completed++;
-        continue;
-      }
-
-      final title = note['title'] as String? ?? note['id'].toString();
-      final safeTitle = title.replaceAll(RegExp(r'[<>:"/\\|?*]'), '_');
-      final file = File('${pdfDir.path}/$safeTitle.pdf');
-
-      if (await file.exists()) {
-        completed++;
-        if (mounted) {
-          setState(() {
-            _downloadedCount = completed;
-          });
-        }
-        continue;
-      }
-
       try {
-        final bytes = await YandexDiskService.downloadFileBytes(pdfUrl);
-        await file.writeAsBytes(bytes);
+        await PdfCacheService.getFile(note);
       } catch (e) {
-        errors.add('«$title»: ${e.toString().split('\n').first}');
+        failures++;
+        firstError ??= e;
       }
 
       completed++;
@@ -275,10 +298,12 @@ class _SheetMusicScreenState extends State<SheetMusicScreen>
       });
     }
 
-    String message = 'PDF загружено: $completed/$total';
-    if (errors.isNotEmpty) {
-      message += '\nОшибки: ${errors.length}';
-    }
+    final summary =
+        'Загружено файлов с нотами: ${completed - failures} из $total';
+    final message =
+        firstError == null
+            ? summary
+            : '$summary. ${userErrorMessage(firstError, 'Не удалось скачать все файлы')}';
     if (mounted) {
       ScaffoldMessenger.of(
         context,
@@ -352,8 +377,22 @@ class _SheetMusicScreenState extends State<SheetMusicScreen>
   Widget build(BuildContext context) {
     final bool isDownloading = _isLoadingJson || _totalCount > 0;
 
+    final ordered = CatalogPins.pinnedFirst(_notes);
+    final showPinned =
+        ordered.isNotEmpty && CatalogPins.isPinned(ordered.first);
+
     return Scaffold(
-      appBar: AppBar(title: Text('Ноты')),
+      appBar: AppBar(
+        title: const Text('Ноты'),
+        actions: [
+          IconButton(
+            tooltip: 'Хор с нуля',
+            icon: const Icon(Icons.school_outlined),
+            onPressed: () => ChoirBasicsScreen.open(context),
+          ),
+          const HelpButton(HelpTopic.notes),
+        ],
+      ),
       body: Column(
         children: [
           Padding(
@@ -386,12 +425,24 @@ class _SheetMusicScreenState extends State<SheetMusicScreen>
                       ),
                     )
                     : ListView.builder(
-                      itemCount: _notes.length,
+                      itemCount: ordered.length + (showPinned ? 1 : 0),
                       itemBuilder: (context, index) {
-                        final note = _notes[index];
+                        if (showPinned && index == 0)
+                          return const CatalogPinnedHeader();
+                        final note = ordered[index - (showPinned ? 1 : 0)];
                         return ListTile(
                           title: Text(note['title'] ?? 'Без названия'),
                           subtitle: Text(note['tags']?.join(', ') ?? ''),
+                          leading:
+                              CatalogPins.isPinned(note)
+                                  ? const CatalogPinMark()
+                                  : null,
+                          titleAlignment: ListTileTitleAlignment.top,
+                          trailing:
+                              _offline.hasNotes(note)
+                                  ? const OfflineMark('Ноты доступны офлайн')
+                                  : null,
+                          onLongPress: () => toggleCatalogPin(context, note),
                           onTap: () => _openPDF(note),
                         );
                       },
@@ -400,12 +451,16 @@ class _SheetMusicScreenState extends State<SheetMusicScreen>
         ],
       ),
       floatingActionButton: FloatingActionButton(
-        onPressed: () async {
-          await _fetchAndDownloadNotesFromDisk();
-          if (mounted && _originalNotes.isNotEmpty) {
-            await _downloadAllPDFs();
-          }
-        },
+        onPressed:
+            isDownloading
+                ? null
+                : () async {
+                  final updated = await _fetchAndDownloadNotesFromDisk();
+                  if (updated && mounted && _originalNotes.isNotEmpty) {
+                    await _downloadAllPDFs();
+                    if (mounted) await _refreshOffline();
+                  }
+                },
         child: Icon(_notes.isEmpty ? Icons.download : Icons.refresh),
       ),
     );

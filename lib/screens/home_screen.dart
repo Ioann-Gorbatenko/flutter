@@ -1,12 +1,16 @@
-import 'dart:io';
 import 'package:flutter/material.dart';
-import 'package:flutter_application_1/screens/piano_online_screen.dart';
-import 'package:flutter_application_1/screens/piano_screen.dart';
-import 'package:flutter_application_1/screens/sheet_music_screen.dart';
-import 'package:flutter_application_1/screens/music_screen.dart';
-import 'package:flutter_application_1/screens/schedule_screen.dart';
-import 'package:flutter_application_1/screens/settings_support_screen.dart';
-import 'package:flutter_application_1/services/update_service.dart';
+import 'package:intl/intl.dart';
+
+import '../services/concert_reminders.dart';
+import '../services/schedule_repository.dart';
+import '../services/update_service.dart';
+import 'choir_basics_screen.dart';
+import 'music_screen.dart';
+import 'piano_route.dart';
+import 'schedule_event_details.dart';
+import 'schedule_screen.dart';
+import 'settings_support_screen.dart';
+import 'sheet_music_screen.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -15,197 +19,326 @@ class HomeScreen extends StatefulWidget {
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
-class _HomeScreenState extends State<HomeScreen> {
+class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
+  ScheduleSnapshot? _schedule;
+  bool _isLoading = true;
+  bool _isStale = false;
+  bool _isRefreshing = false;
+
   @override
   void initState() {
     super.initState();
-
-    // Проверка обновлений после построения UI
+    WidgetsBinding.instance.addObserver(this);
+    _loadSchedule();
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _listenForConcerts();
       UpdateService.checkForUpdate(context);
     });
   }
 
   @override
+  void dispose() {
+    if (ConcertReminders.supported) {
+      ConcertReminders.channel.setMethodCallHandler(null);
+    }
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  Future<void> _listenForConcerts() async {
+    try {
+      await ConcertReminders.listen((event) {
+        if (mounted) showScheduleEventDetails(context, event);
+      });
+    } catch (error) {
+      debugPrint('Could not open concert from notification: $error');
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _loadSchedule();
+  }
+
+  Future<void> _loadSchedule() async {
+    if (_isRefreshing) return;
+    _isRefreshing = true;
+    final cached = await ScheduleRepository.readCache();
+    if (!mounted) return;
+    if (cached != null) {
+      setState(() {
+        _schedule = cached;
+        _isLoading = false;
+      });
+    }
+    try {
+      final fresh = await ScheduleRepository.refresh();
+      if (!mounted) return;
+      setState(() {
+        _schedule = fresh;
+        _isStale = false;
+      });
+    } catch (_) {
+      if (mounted) setState(() => _isStale = true);
+      if (cached != null) {
+        try {
+          await ConcertReminders.sync(cached.events);
+        } catch (error) {
+          debugPrint('Could not restore concert reminders: $error');
+        }
+      }
+    } finally {
+      _isRefreshing = false;
+      if (mounted) setState(() => _isLoading = false);
+    }
+  }
+
+  Future<void> _open(Widget page, {bool refreshSchedule = false}) async {
+    await Navigator.of(
+      context,
+    ).push<void>(MaterialPageRoute(builder: (_) => page));
+    if (mounted && refreshSchedule) {
+      final updated = await ScheduleRepository.readCache();
+      if (mounted &&
+          updated != null &&
+          updated.updatedAt != _schedule?.updatedAt) {
+        setState(() {
+          _schedule = updated;
+          _isStale = false;
+          _isLoading = false;
+        });
+      }
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-
-    final items = [
-      _HomeItem('Музыка', Icons.library_music_rounded, MusicScreen()),
-      _HomeItem('Ноты', Icons.menu_book_rounded, SheetMusicScreen()),
-      _HomeItem('Расписание', Icons.event_rounded, ScheduleScreen()),
-      _HomeItem('Настройки', Icons.settings_rounded, SettingsSupportScreen()),
-    ];
-
+    final colors = theme.colorScheme;
+    final upcoming = _schedule?.nearestDay(DateTime.now()) ?? [];
     return Scaffold(
-      body: Container(
-        decoration: BoxDecoration(
-          gradient: LinearGradient(
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-            colors: [const Color(0xFF0D47A1).withOpacity(0.15), Colors.white],
+      appBar: AppBar(
+        title: const Text('Аккорд'),
+        actions: [
+          IconButton(
+            tooltip: 'Настройки',
+            icon: const Icon(Icons.settings_outlined),
+            onPressed: () => _open(SettingsSupportScreen()),
           ),
-        ),
-        child: SafeArea(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              // Заголовок
-              Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 20,
-                  vertical: 16,
-                ),
-                child: Text(
-                  'Аккорд',
-                  style: theme.textTheme.headlineMedium?.copyWith(
-                    fontWeight: FontWeight.bold,
+        ],
+      ),
+      body: RefreshIndicator(
+        onRefresh: _loadSchedule,
+        child: Align(
+          alignment: Alignment.topCenter,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 760),
+            child: ListView(
+              physics: const AlwaysScrollableScrollPhysics(),
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
+              children: [
+                DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: colors.primaryContainer,
+                    borderRadius: BorderRadius.circular(24),
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.all(18),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Ближайшие события',
+                          style: theme.textTheme.titleLarge?.copyWith(
+                            color: colors.onPrimaryContainer,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        if (_isLoading)
+                          const LinearProgressIndicator(
+                            semanticsLabel: 'Загрузка расписания',
+                          )
+                        else if (upcoming.isEmpty)
+                          Text(
+                            _schedule == null
+                                ? 'Расписание пока недоступно'
+                                : 'В расписании пока нет предстоящих событий',
+                            style: TextStyle(color: colors.onPrimaryContainer),
+                          )
+                        else ...[
+                          Text(
+                            toBeginningOfSentenceCase(
+                              DateFormat(
+                                'EEEE, d MMMM',
+                                'ru_RU',
+                              ).format(upcoming.first['date'] as DateTime),
+                            ),
+                            style: theme.textTheme.titleMedium?.copyWith(
+                              color: colors.onPrimaryContainer,
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          for (final event in upcoming) _eventCard(event),
+                        ],
+                        if (_isStale && _schedule != null)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 8),
+                            child: Text(
+                              'Показано сохранённое расписание',
+                              style: TextStyle(
+                                color: colors.onPrimaryContainer,
+                              ),
+                            ),
+                          ),
+                        const SizedBox(height: 8),
+                        SizedBox(
+                          width: double.infinity,
+                          child: TextButton(
+                            onPressed:
+                                () => _open(
+                                  ScheduleScreen(),
+                                  refreshSchedule: true,
+                                ),
+                            style: TextButton.styleFrom(
+                              backgroundColor: colors.surface,
+                              foregroundColor: colors.onSurface,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 12,
+                              ),
+                            ),
+                            child: Row(
+                              children: [
+                                const Icon(Icons.calendar_today_outlined),
+                                const SizedBox(width: 12),
+                                const Expanded(child: Text('Всё расписание')),
+                                const Icon(Icons.chevron_right),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
-              ),
-
-              // Сетка карточек
-              Expanded(
-                child: GridView.builder(
-                  padding: const EdgeInsets.all(20),
-                  gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                    crossAxisCount: 2,
-                    crossAxisSpacing: 16,
-                    mainAxisSpacing: 16,
-                    childAspectRatio: 1,
-                  ),
-                  itemCount: items.length + 1,
-                  itemBuilder: (context, index) {
-                    if (index == items.length) {
-                      return _buildPianoCard(context);
-                    }
-                    final item = items[index];
-                    return _AnimatedHomeCard(
-                      title: item.title,
-                      icon: item.icon,
-                      onTap: () {
-                        Navigator.push(
-                          context,
-                          MaterialPageRoute(builder: (_) => item.screen),
-                        );
-                      },
+                const SizedBox(height: 24),
+                Text(
+                  'Материалы для репетиции',
+                  style: theme.textTheme.titleLarge,
+                ),
+                const SizedBox(height: 12),
+                LayoutBuilder(
+                  builder: (context, constraints) {
+                    final width =
+                        constraints.maxWidth >= 350 &&
+                                MediaQuery.textScalerOf(context).scale(16) <= 23
+                            ? (constraints.maxWidth - 12) / 2
+                            : constraints.maxWidth;
+                    return Wrap(
+                      spacing: 12,
+                      runSpacing: 12,
+                      children: [
+                        _sectionCard(
+                          width,
+                          Icons.menu_book_outlined,
+                          'Ноты',
+                          'Открыть партитуры',
+                          () => _open(SheetMusicScreen()),
+                        ),
+                        _sectionCard(
+                          width,
+                          Icons.library_music_outlined,
+                          'Музыка',
+                          'Послушать записи',
+                          () => _open(MusicScreen()),
+                        ),
+                        _sectionCard(
+                          width,
+                          Icons.piano_outlined,
+                          'Пианино',
+                          'Взять нужную ноту',
+                          () => openPiano(context),
+                        ),
+                        _sectionCard(
+                          width,
+                          Icons.school_outlined,
+                          'Хор с нуля',
+                          'Подготовиться к первой репетиции',
+                          () => ChoirBasicsScreen.open(context),
+                        ),
+                      ],
                     );
                   },
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
     );
   }
 
-  Widget _buildPianoCard(BuildContext context) {
-    return _AnimatedHomeCard(
-      title: 'Пианино',
-      icon: Icons.piano_rounded,
-      onTap: () async {
-        final hasInternet = await _hasInternetConnection();
-        if (hasInternet) {
-          Navigator.push(
-            context,
-            MaterialPageRoute(builder: (_) => PianoWebScreen()),
-          );
-        } else {
-          Navigator.push(
-            context,
-            MaterialPageRoute(builder: (_) => const PianoPage()),
-          );
-        }
-      },
+  Widget _eventCard(Map<String, dynamic> event) {
+    final meeting = event['meetingTime'] as String?;
+    final isConcert = event['type'] == 'concert';
+    final isRehearsal = event['type'] == 'rehearsal';
+    return Card(
+      elevation: 0,
+      margin: const EdgeInsets.only(bottom: 8),
+      child: ListTile(
+        leading: Icon(
+          isConcert
+              ? Icons.mic_outlined
+              : isRehearsal
+              ? Icons.groups_outlined
+              : Icons.event_outlined,
+        ),
+        title: Text(event['title'] as String),
+        subtitle: Text(
+          [
+            'Начало в ${event['eventTime']}',
+            if (meeting != null && meeting.isNotEmpty) 'Сбор в $meeting',
+            event['eventLocation'] as String,
+          ].join('\n'),
+        ),
+        trailing: const Icon(Icons.chevron_right),
+        onTap: () => showScheduleEventDetails(context, event),
+      ),
     );
   }
 
-  Future<bool> _hasInternetConnection() async {
-    try {
-      final result = await InternetAddress.lookup('google.com');
-      return result.isNotEmpty && result[0].rawAddress.isNotEmpty;
-    } on SocketException {
-      return false;
-    }
-  }
-}
-
-class _AnimatedHomeCard extends StatefulWidget {
-  final String title;
-  final IconData icon;
-  final VoidCallback onTap;
-
-  const _AnimatedHomeCard({
-    required this.title,
-    required this.icon,
-    required this.onTap,
-  });
-
-  @override
-  State<_AnimatedHomeCard> createState() => _AnimatedHomeCardState();
-}
-
-class _AnimatedHomeCardState extends State<_AnimatedHomeCard> {
-  bool _isPressed = false;
-
-  @override
-  Widget build(BuildContext context) {
+  Widget _sectionCard(
+    double width,
+    IconData icon,
+    String title,
+    String subtitle,
+    VoidCallback onTap,
+  ) {
     final theme = Theme.of(context);
-
-    return GestureDetector(
-      onTapDown: (_) => setState(() => _isPressed = true),
-      onTapUp: (_) => setState(() => _isPressed = false),
-      onTapCancel: () => setState(() => _isPressed = false),
-      onTap: widget.onTap,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 120),
-        transform: Matrix4.identity()..scale(_isPressed ? 0.96 : 1.0),
-        decoration: BoxDecoration(
-          color: theme.cardColor,
-          borderRadius: BorderRadius.circular(20),
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withOpacity(0.08),
-              blurRadius: 12,
-              offset: const Offset(0, 6),
+    return SizedBox(
+      width: width,
+      child: Card(
+        margin: EdgeInsets.zero,
+        elevation: 0,
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Icon(icon, color: theme.colorScheme.primary),
+                const SizedBox(height: 12),
+                Text(title, style: theme.textTheme.titleMedium),
+                Text(subtitle, style: theme.textTheme.bodyMedium),
+              ],
             ),
-          ],
-        ),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Container(
-              padding: const EdgeInsets.all(16),
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: theme.colorScheme.primary.withOpacity(0.15),
-              ),
-              child: Icon(
-                widget.icon,
-                size: 36,
-                color: theme.colorScheme.primary,
-              ),
-            ),
-            const SizedBox(height: 16),
-            Text(
-              widget.title,
-              textAlign: TextAlign.center,
-              style: theme.textTheme.titleMedium?.copyWith(
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-          ],
+          ),
         ),
       ),
     );
   }
-}
-
-class _HomeItem {
-  final String title;
-  final IconData icon;
-  final Widget screen;
-
-  _HomeItem(this.title, this.icon, this.screen);
 }

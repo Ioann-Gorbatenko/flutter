@@ -1,7 +1,7 @@
 {
     "logs": [
         {
-            "outputFile": "com.example.flutter_application_1.app-mergeReleaseResources-56:/values-night-v8/values-night-v8.xml",
+            "outputFile": "com.example.flutter_application_1.app-mergeReleaseResources-54:/values-night-v8/values-night-v8.xml",
             "map": [
                 {
                     "source": "C:\\Users\\ivang\\.gradle\\caches\\8.10.2\\transforms\\c351cadf9445fd4137da35b3ac13538b\\transformed\\jetified-android-pdf-viewer-3.2.0-beta05\\res\\values-night-v8\\values-night-v8.xml",

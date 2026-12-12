@@ -1,8 +1,12 @@
+import '../services/catalog_availability.dart';
+import '../services/catalog_pins.dart';
+import 'catalog_indicators.dart';
+import '../services/user_error_message.dart';
+import 'help_screen.dart';
 // lib/screens/music_screen.dart
 import 'dart:convert';
-import 'dart:io';
 import 'package:flutter/material.dart';
-import 'package:path_provider/path_provider.dart';
+import '../services/audio_cache_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter_application_1/screens/music_details_screen.dart';
 import 'package:flutter_application_1/services/yandex_disk_service.dart';
@@ -22,6 +26,8 @@ class _MusicScreenState extends State<MusicScreen>
   int _downloadedCount = 0;
   int _totalCount = 0;
 
+  CatalogAvailability _offline = const CatalogAvailability();
+
   late AnimationController _rotationController;
 
   // 🔥 Исправлен URL — именно тот, что содержит library.json
@@ -36,10 +42,35 @@ class _MusicScreenState extends State<MusicScreen>
       duration: Duration(seconds: 2),
     )..repeat();
     _loadCachedItems();
+    CatalogPins.keys.addListener(_pinsChanged);
+    _loadPins();
+    _refreshOffline();
+  }
+
+  void _pinsChanged() {
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _loadPins() async {
+    try {
+      await CatalogPins.load();
+    } catch (error) {
+      debugPrint('Could not read library pins: $error');
+    }
+  }
+
+  Future<void> _refreshOffline() async {
+    try {
+      final status = await CatalogAvailability.read();
+      if (mounted) setState(() => _offline = status);
+    } catch (error) {
+      debugPrint('Could not scan offline files: $error');
+    }
   }
 
   @override
   void dispose() {
+    CatalogPins.keys.removeListener(_pinsChanged);
     _rotationController.dispose();
     super.dispose();
   }
@@ -52,7 +83,7 @@ class _MusicScreenState extends State<MusicScreen>
     return utf8.decode(bytes);
   }
 
-  Future<void> _fetchFromDisk() async {
+  Future<bool> _fetchFromDisk() async {
     setState(() => _isLoadingJson = true);
     try {
       final jsonStr = await _loadJsonFromYandexDisk();
@@ -80,12 +111,16 @@ class _MusicScreenState extends State<MusicScreen>
           _items = List.from(items);
         });
       }
+      return true;
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text('Ошибка загрузки музыки: $e')));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(userErrorMessage(e, 'Не удалось обновить музыку')),
+          ),
+        );
       }
+      return false;
     } finally {
       if (mounted) setState(() => _isLoadingJson = false);
     }
@@ -133,9 +168,9 @@ class _MusicScreenState extends State<MusicScreen>
             final url = (a['url'] as String).trim();
             if (url.isNotEmpty) {
               audioItems.add({
+                ...a,
                 'itemTitle': item['title'] ?? item['id'],
                 'itemID': item['id'],
-                ...a,
                 'url': url,
               });
             }
@@ -150,13 +185,10 @@ class _MusicScreenState extends State<MusicScreen>
     final audioItems = _collectAllAudioItems();
     if (audioItems.isEmpty) return;
 
-    final dir = await getApplicationDocumentsDirectory();
-    final audioDir = Directory('${dir.path}/audio');
-    await audioDir.create(recursive: true);
-
     int total = audioItems.length;
     int completed = 0;
-    List<String> errors = [];
+    var failures = 0;
+    Object? firstError;
 
     // Устанавливаем прогресс
     if (mounted) {
@@ -168,29 +200,19 @@ class _MusicScreenState extends State<MusicScreen>
 
     for (final a in audioItems) {
       final url = a['url'] as String;
-      final itemId = a['itemID'] as String? ?? 'unknown_item';
-      final audioId = a['id'] as String? ?? 'unknown_audio';
-      final fileName = '${itemId}_$audioId.mp3';
-
-      final file = File('${audioDir.path}/$fileName');
-
-      if (await file.exists()) {
-        completed++;
-        if (mounted) {
-          setState(() {
-            _downloadedCount = completed;
-          });
-        }
-        continue;
-      }
-
+      final audioId = a['id'];
       try {
-        final bytes = await YandexDiskService.downloadFileBytes(url);
-        await file.writeAsBytes(bytes);
-      } catch (e) {
-        errors.add(
-          '«${a['title'] ?? audioId}»: ${e.toString().split('\n').first}',
+        await AudioCacheService.getAudioFile(
+          url,
+          legacy: AudioCacheService.legacyNames(
+            a['itemID'],
+            a['itemTitle'],
+            audioId,
+          ),
         );
+      } catch (e) {
+        failures++;
+        firstError ??= e;
       }
 
       completed++;
@@ -209,10 +231,11 @@ class _MusicScreenState extends State<MusicScreen>
       });
     }
 
-    String message = 'Аудио загружено: $completed/$total';
-    if (errors.isNotEmpty) {
-      message += '\nОшибки: ${errors.length}';
-    }
+    final summary = 'Загружено записей: ${completed - failures} из $total';
+    final message =
+        firstError == null
+            ? summary
+            : '$summary. ${userErrorMessage(firstError, 'Не удалось скачать все файлы')}';
     if (mounted) {
       ScaffoldMessenger.of(
         context,
@@ -286,8 +309,15 @@ class _MusicScreenState extends State<MusicScreen>
   Widget build(BuildContext context) {
     final bool isDownloading = _isLoadingJson || _totalCount > 0;
 
+    final ordered = CatalogPins.pinnedFirst(_items);
+    final showPinned =
+        ordered.isNotEmpty && CatalogPins.isPinned(ordered.first);
+
     return Scaffold(
-      appBar: AppBar(title: Text('Музыка')),
+      appBar: AppBar(
+        title: const Text('Музыка'),
+        actions: const [HelpButton(HelpTopic.music)],
+      ),
       body: Column(
         children: [
           Padding(
@@ -320,9 +350,12 @@ class _MusicScreenState extends State<MusicScreen>
                       ),
                     )
                     : ListView.builder(
-                      itemCount: _items.length,
+                      itemCount: ordered.length + (showPinned ? 1 : 0),
                       itemBuilder: (_, i) {
-                        final item = _items[i];
+                        if (showPinned && i == 0)
+                          return const CatalogPinnedHeader();
+                        final item = ordered[i - (showPinned ? 1 : 0)];
+                        final offlineStatus = _offline.musicStatus(item);
                         final audio = item['audio'];
                         final hasAudio = audio is List && audio.isNotEmpty;
 
@@ -340,31 +373,37 @@ class _MusicScreenState extends State<MusicScreen>
                                     'Аудио отсутствует',
                                     style: TextStyle(
                                       fontSize: 12,
-                                      color: Colors.grey,
+                                      color:
+                                          Theme.of(
+                                            context,
+                                          ).colorScheme.onSurfaceVariant,
                                       fontStyle: FontStyle.italic,
                                     ),
                                   ),
                                 ),
                             ],
                           ),
-                          trailing: Icon(
-                            hasAudio ? Icons.music_note : Icons.music_off,
-                            color:
-                                hasAudio
-                                    ? Theme.of(context).primaryColor
-                                    : Colors.grey,
-                          ),
+                          leading:
+                              CatalogPins.isPinned(item)
+                                  ? const CatalogPinMark()
+                                  : null,
+                          titleAlignment: ListTileTitleAlignment.top,
+                          trailing:
+                              offlineStatus == null
+                                  ? null
+                                  : OfflineMark(offlineStatus),
+                          onLongPress: () => toggleCatalogPin(context, item),
                           onTap:
                               hasAudio
-                                  ? () {
-                                    Navigator.push(
-                                      context,
+                                  ? () async {
+                                    await Navigator.of(context).push<void>(
                                       MaterialPageRoute(
                                         builder:
                                             (_) =>
                                                 MusicDetailsScreen(item: item),
                                       ),
                                     );
+                                    if (mounted) await _refreshOffline();
                                   }
                                   : null,
                         );
@@ -374,12 +413,16 @@ class _MusicScreenState extends State<MusicScreen>
         ],
       ),
       floatingActionButton: FloatingActionButton(
-        onPressed: () async {
-          await _fetchFromDisk();
-          if (mounted && _originalItems.isNotEmpty) {
-            await _downloadAllAudio();
-          }
-        },
+        onPressed:
+            isDownloading
+                ? null
+                : () async {
+                  final updated = await _fetchFromDisk();
+                  if (updated && mounted && _originalItems.isNotEmpty) {
+                    await _downloadAllAudio();
+                    if (mounted) await _refreshOffline();
+                  }
+                },
         child: Icon(_items.isEmpty ? Icons.download : Icons.refresh),
       ),
     );

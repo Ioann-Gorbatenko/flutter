@@ -1,7 +1,7 @@
 {
     "logs": [
         {
-            "outputFile": "com.example.flutter_application_1.app-mergeReleaseResources-56:/values-az/values-az.xml",
+            "outputFile": "com.example.flutter_application_1.app-mergeReleaseResources-54:/values-az/values-az.xml",
             "map": [
                 {
                     "source": "C:\\Users\\ivang\\.gradle\\caches\\8.10.2\\transforms\\4eaceb121cbd35aef5f1d5e7248df5ef\\transformed\\appcompat-1.6.1\\res\\values-az\\values-az.xml",
