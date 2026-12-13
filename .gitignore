@@ -31,7 +31,20 @@ migrate_working_dir/
 .flutter-plugins-dependencies
 .pub-cache/
 .pub/
-/build/
+build/
+coverage/
+.packages
+Thumbs.db
+**/.gradle/
+/android/local.properties
+/android/key.properties
+*.jks
+*.keystore
+/ios/Pods/
+/ios/.symlinks/
+/ios/Flutter/ephemeral/
+/ios/Flutter/Generated.xcconfig
+/ios/Flutter/flutter_export_environment.sh
 
 # Symbolication related
 app.*.symbols

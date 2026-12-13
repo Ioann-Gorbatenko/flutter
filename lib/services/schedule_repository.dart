@@ -2,10 +2,27 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'concert_reminders.dart';
 import 'yandex_disk_service.dart';
+
+const eventVisibilityDuration = Duration(hours: 4);
+
+enum ScheduleEventStatus { upcoming, started, past }
+
+ScheduleEventStatus scheduleEventStatus(
+  Map<String, dynamic> event,
+  DateTime now,
+) {
+  final start = scheduleEventStart(event);
+  if (now.isBefore(start)) return ScheduleEventStatus.upcoming;
+  return now.isBefore(start.add(eventVisibilityDuration))
+      ? ScheduleEventStatus.started
+      : ScheduleEventStatus.past;
+}
 
 class ScheduleSnapshot {
   ScheduleSnapshot(this.events, this.updatedAt);
@@ -13,37 +30,50 @@ class ScheduleSnapshot {
   final List<Map<String, dynamic>> events;
   final DateTime? updatedAt;
 
+  List<Map<String, dynamic>> activeEvents(DateTime now) =>
+      events
+          .where(
+            (event) =>
+                scheduleEventStatus(event, now) != ScheduleEventStatus.past,
+          )
+          .toList()
+        ..sort(
+          (first, second) =>
+              scheduleEventStart(first).compareTo(scheduleEventStart(second)),
+        );
   List<Map<String, dynamic>> nearestDay(DateTime now) {
-    final ordered = [...events]..sort(
-      (first, second) =>
-          scheduleEventStart(first).compareTo(scheduleEventStart(second)),
-    );
-    final index = ordered.indexWhere(
-      (event) => !scheduleEventStart(event).isBefore(now),
-    );
-    if (index < 0) return [];
-    final day = ordered[index]['date'];
+    final ordered = activeEvents(now);
+    if (ordered.isEmpty) return [];
+    final day = ordered.first['date'];
     return ordered.where((event) => event['date'] == day).toList();
   }
 }
 
-DateTime scheduleEventStart(Map<String, dynamic> event) {
-  final date = event['date'] as DateTime;
-  final parts = (event['eventTime'] as String? ?? '').split(':');
-  final hour = parts.isEmpty ? null : int.tryParse(parts.first);
-  final minute = parts.length < 2 ? null : int.tryParse(parts[1]);
-  if (hour == null ||
-      minute == null ||
-      hour < 0 ||
-      hour > 23 ||
-      minute < 0 ||
-      minute > 59) {
-    return date;
-  }
+DateTime? scheduleTimeOnDate(DateTime date, Object? value) {
+  final match = RegExp(
+    r'^(\d{1,2}):(\d{2})(?::\d{2})?$',
+  ).firstMatch(value?.toString().trim() ?? '');
+  if (match == null) return null;
+  final hour = int.parse(match[1]!);
+  final minute = int.parse(match[2]!);
+  if (hour > 23 || minute > 59) return null;
   return DateTime(date.year, date.month, date.day, hour, minute);
 }
 
+DateTime scheduleEventStart(Map<String, dynamic> event) {
+  final date = event['date'] as DateTime;
+  return scheduleTimeOnDate(date, event['eventTime']) ?? date;
+}
+
+String? scheduleAddress(Object? value) {
+  final address = value?.toString().trim();
+  return address == null || address.isEmpty || address == 'Не указано'
+      ? null
+      : address;
+}
+
 class ScheduleRepository {
+  static const _widgetChannel = MethodChannel('accord/schedule_widget');
   static const _cacheKey = 'cached_schedule_data';
   static const _timestampKey = 'cached_schedule_timestamp';
   static Future<ScheduleSnapshot>? _refreshing;
@@ -98,11 +128,20 @@ class ScheduleRepository {
                 .toList(),
       }),
     );
+    if (Platform.isAndroid) {
+      try {
+        await _widgetChannel.invokeMethod<void>('refresh');
+      } on PlatformException catch (error) {
+        debugPrint('Could not update the schedule widget: $error');
+      } on MissingPluginException catch (error) {
+        debugPrint('Schedule widget is unavailable: $error');
+      }
+    }
     try {
       await ConcertReminders.sync(events);
     } catch (error) {
       // The schedule remains available even if Android cannot schedule alarms.
-      print('Could not update concert reminders: $error');
+      debugPrint('Could not update concert reminders: $error');
     }
     return ScheduleSnapshot(events, updatedAt);
   }
@@ -117,7 +156,7 @@ class ScheduleRepository {
         'id': item['id'],
         'date': DateTime(date.year, date.month, date.day),
         'title': item['title']?.toString() ?? 'Без названия',
-        'eventTime': item['eventTime']?.toString() ?? '00:00',
+        'eventTime': item['eventTime']?.toString().trim() ?? '',
         'eventLocation':
             (item['eventLocation'] ?? item['location'])?.toString() ??
             'Не указано',

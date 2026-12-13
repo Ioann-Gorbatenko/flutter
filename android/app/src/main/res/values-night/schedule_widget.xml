@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="schedule_widget_background">#202D49</color>
+    <color name="schedule_widget_concert_background">#492B41</color>
+    <color name="schedule_widget_text">#F1F4FF</color>
+    <color name="schedule_widget_secondary">#CCD7F1</color>
+</resources>

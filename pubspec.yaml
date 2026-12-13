@@ -45,6 +45,8 @@ dependencies:
   flutter_pdfview: ^1.2.2
   flutter_piano_pro: ^0.6.0 
   just_audio: ^0.9.38
+  # 0.18.19 requires Android Gradle Plugin 9, while the app uses AGP 8.
+  audio_service: 0.18.18
   audio_session: ^0.1.19
 
 dev_dependencies:
@@ -71,6 +73,7 @@ flutter:
     - assets/learning/choir_basics.pdf
     - assets/learning/rehearsal_poster.jpg
     - assets/sounds/
+    - android/app/src/main/res/mipmap-xxxhdpi/icon_app_hor.png
 
     # - assets/images/Khor_Krilatie1700.png
     # - assets/images/Khor_Poyuschaya_eskadrilya1700.png

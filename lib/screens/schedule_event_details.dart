@@ -3,19 +3,20 @@ import 'package:flutter/foundation.dart';
 import 'package:intl/intl.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../services/schedule_repository.dart';
+
 Future<void> showScheduleEventDetails(
   BuildContext context,
   Map<String, dynamic> event,
 ) {
-  final meetingTime = event['meetingTime'] as String?;
-  final meetingLocation = event['meetingLocation'] as String?;
-  final eventLocation = event['eventLocation'] as String?;
+  final date = event['date'] as DateTime;
+  final meetingTime = scheduleTimeOnDate(date, event['meetingTime']);
+  final startTime = scheduleTimeOnDate(date, event['eventTime']);
+  final meetingLocation = scheduleAddress(event['meetingLocation']);
+  final eventLocation = scheduleAddress(event['eventLocation']);
   final separateMeeting =
-      meetingLocation != null &&
-      meetingLocation.trim().isNotEmpty &&
-      meetingLocation.trim() != 'Не указано' &&
-      meetingLocation.trim() != eventLocation?.trim();
-  final description = event['description'] as String;
+      meetingLocation != null && meetingLocation != eventLocation;
+  final description = event['description']?.toString().trim() ?? '';
   return showDialog<void>(
     context: context,
     builder:
@@ -36,19 +37,21 @@ Future<void> showScheduleEventDetails(
                 const SizedBox(height: 12),
                 Text(description),
               ],
-              if ((meetingTime != null && meetingTime.isNotEmpty) ||
-                  separateMeeting) ...[
+              if (meetingTime != null || separateMeeting) ...[
                 const SizedBox(height: 12),
                 Text(
-                  meetingTime != null && meetingTime.isNotEmpty
-                      ? 'Сбор в $meetingTime'
+                  meetingTime != null
+                      ? 'Сбор в ${DateFormat.Hm().format(meetingTime)}'
                       : 'Место сбора',
                 ),
-                if (separateMeeting) _AddressLine(meetingLocation),
+                if (separateMeeting) ScheduleAddressLink(meetingLocation),
               ],
-              const SizedBox(height: 12),
-              Text('Начало в ${event['eventTime']}'),
-              _AddressLine(eventLocation),
+              if (startTime != null || eventLocation != null) ...[
+                const SizedBox(height: 12),
+                if (startTime != null)
+                  Text('Начало в ${DateFormat.Hm().format(startTime)}'),
+                ScheduleAddressLink(eventLocation),
+              ],
             ],
           ),
           actions: [
@@ -61,19 +64,21 @@ Future<void> showScheduleEventDetails(
   );
 }
 
-class _AddressLine extends StatelessWidget {
-  const _AddressLine(this.address);
+class ScheduleAddressLink extends StatelessWidget {
+  const ScheduleAddressLink(this.address, {super.key, this.label, this.color});
 
   final String? address;
+  final String? label;
+  final Color? color;
 
   @override
   Widget build(BuildContext context) {
-    final location = address?.trim();
-    if (location == null || location.isEmpty || location == 'Не указано') {
+    final location = scheduleAddress(address);
+    if (location == null) {
       return const SizedBox.shrink();
     }
     final theme = Theme.of(context);
-    final color = theme.colorScheme.primary;
+    final color = this.color ?? theme.colorScheme.primary;
     return Material(
       color: Colors.transparent,
       child: InkWell(
@@ -91,7 +96,7 @@ class _AddressLine extends StatelessWidget {
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      location,
+                      label ?? location,
                       style: theme.textTheme.bodyMedium?.copyWith(color: color),
                     ),
                   ),

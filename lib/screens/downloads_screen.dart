@@ -1,14 +1,15 @@
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../services/audio_cache_service.dart';
 import '../services/catalog_availability.dart';
 import '../services/pdf_cache_service.dart';
+import '../services/music_library_repository.dart';
 import 'pdf_viewer_screen.dart';
 
 class DownloadsScreen extends StatefulWidget {
@@ -23,9 +24,11 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
   bool _deleting = false;
 
   Future<List<_Download>> _load() async {
+    final library = context.read<MusicLibraryRepository>();
+    await library.load();
     final directory = await getApplicationDocumentsDirectory();
     final prefs = await SharedPreferences.getInstance();
-    final names = _catalogNames(prefs.getString('cachedLibrary'));
+    final names = _catalogNames(library.items);
     final downloads = <_Download>[];
     for (final (folder, extension) in [('pdf', '.pdf'), ('audio', '.mp3')]) {
       final source = Directory('${directory.path}/$folder');
@@ -56,39 +59,29 @@ class _DownloadsScreenState extends State<DownloadsScreen> {
     return downloads;
   }
 
-  Map<String, String> _catalogNames(String? catalogue) {
+  Map<String, String> _catalogNames(Iterable<Map<String, dynamic>> items) {
     final names = <String, String>{};
-    try {
-      final items = jsonDecode(catalogue ?? '[]') as List;
-      for (final item in items.whereType<Map<String, dynamic>>()) {
-        final title =
-            (item['title'] ?? item['id'] ?? 'Без названия').toString();
-        final pdfName = CatalogAvailability.pdfFileName(item);
-        if (pdfName != null) names[pdfName] = title;
-        final tracks = item['audio'];
-        if (tracks is! List) continue;
-        for (final track in tracks.whereType<Map<String, dynamic>>()) {
-          final url = track['url'];
-          if (url is! String || url.trim().isEmpty) continue;
-          final trackTitle = track['title']?.toString();
-          final label =
-              trackTitle == null || trackTitle.isEmpty || trackTitle == title
-                  ? title
-                  : '$title · $trackTitle';
-          names[AudioCacheService.fileName(url)] = label;
-          for (final legacy in AudioCacheService.legacyNames(
-            item['id'],
-            title,
-            track['id'],
-          )) {
-            names[legacy] = label;
-          }
+    for (final item in items) {
+      final title = (item['title'] ?? item['id'] ?? 'Без названия').toString();
+      final pdfName = CatalogAvailability.pdfFileName(item);
+      if (pdfName != null) names[pdfName] = title;
+      for (final track in MusicLibraryRepository.tracksFor(item)) {
+        final url = track['url'];
+        if (url is! String || url.trim().isEmpty) continue;
+        final trackTitle = track['title']?.toString();
+        final label =
+            trackTitle == null || trackTitle.isEmpty || trackTitle == title
+                ? title
+                : '$title · $trackTitle';
+        names[AudioCacheService.fileName(url)] = label;
+        for (final legacy in AudioCacheService.legacyNames(
+          item['id'],
+          title,
+          track['id'],
+        )) {
+          names[legacy] = label;
         }
       }
-    } on FormatException {
-      return names;
-    } on TypeError {
-      return names;
     }
     return names;
   }

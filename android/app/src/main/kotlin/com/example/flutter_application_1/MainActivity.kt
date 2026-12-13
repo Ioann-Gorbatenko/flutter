@@ -11,12 +11,19 @@ import android.os.Looper
 import android.provider.Settings
 import android.util.Log
 import io.flutter.FlutterInjector
-import io.flutter.embedding.android.FlutterActivity
+import com.ryanheise.audioservice.AudioServiceActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import java.lang.ref.WeakReference
 
-class MainActivity : FlutterActivity() {
+class MainActivity : AudioServiceActivity() {
+    companion object {
+        private var concertListenerEngine: WeakReference<FlutterEngine>? = null
+    }
+
+    private var pdfPages: PdfPageChannel? = null
     private var reminderChannel: MethodChannel? = null
+    private var scheduleWidgetChannel: MethodChannel? = null
     private var permissionResult: MethodChannel.Result? = null
     private val notificationRequest = 713
     private var listeningForConcerts = false
@@ -34,7 +41,21 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        pdfPages = PdfPageChannel(this, flutterEngine.dartExecutor.binaryMessenger)
         configureReminders(flutterEngine)
+        scheduleWidgetChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "accord/schedule_widget")
+        scheduleWidgetChannel?.setMethodCallHandler { call, result ->
+            if (call.method != "refresh") {
+                result.notImplemented()
+            } else {
+                try {
+                    ScheduleWidgetProvider.refresh(this)
+                    result.success(null)
+                } catch (error: Exception) {
+                    result.error("schedule_widget", error.message, null)
+                }
+            }
+        }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "accord/piano")
             .setMethodCallHandler { call, result ->
                 when (call.method) {
@@ -95,8 +116,9 @@ class MainActivity : FlutterActivity() {
                         result.success(null)
                     }
                     "initialConcert" -> {
+                        concertListenerEngine = WeakReference(engine)
                         listeningForConcerts = true
-                        result.success(takeConcert(intent))
+                        result.success(takeScheduleEvent(intent))
                     }
                     else -> result.notImplemented()
                 }
@@ -105,10 +127,14 @@ class MainActivity : FlutterActivity() {
                 result.error("concert_reminders", error.message, null)
             }
         }
+        // The music service may keep Dart alive while Android recreates the activity.
+        listeningForConcerts = concertListenerEngine?.get() === engine
+        if (listeningForConcerts) deliverScheduleIntent(intent)
     }
 
-    private fun takeConcert(source: Intent): String? {
-        if (source.action != ConcertAlarms.openAction) return null
+    private fun takeScheduleEvent(source: Intent): String? {
+        if (source.action != ConcertAlarms.openAction &&
+            source.action != ScheduleWidgetProvider.openAction) return null
         val event = source.getStringExtra(ConcertAlarms.eventExtra)
         source.removeExtra(ConcertAlarms.eventExtra)
         return event
@@ -118,8 +144,12 @@ class MainActivity : FlutterActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         if (listeningForConcerts) {
-            takeConcert(intent)?.let { reminderChannel?.invokeMethod("openConcert", it) }
+            deliverScheduleIntent(intent)
         }
+    }
+
+    private fun deliverScheduleIntent(intent: Intent) {
+        takeScheduleEvent(intent)?.let { reminderChannel?.invokeMethod("openConcert", it) }
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
@@ -237,8 +267,12 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        pdfPages?.dispose()
+        pdfPages = null
         reminderChannel?.setMethodCallHandler(null)
         reminderChannel = null
+        scheduleWidgetChannel?.setMethodCallHandler(null)
+        scheduleWidgetChannel = null
         listeningForConcerts = false
         permissionResult?.success(false)
         permissionResult = null

@@ -7,6 +7,10 @@ import 'package:flutter_application_1/services/audio_cache_service.dart';
 import 'package:flutter_application_1/services/catalog_availability.dart';
 import 'package:flutter_application_1/services/catalog_pins.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:provider/provider.dart';
+import 'package:flutter_application_1/services/music_library_repository.dart';
+import 'package:flutter_application_1/services/library_downloads.dart';
+import 'package:flutter_application_1/services/library_collections.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
@@ -17,11 +21,32 @@ void main() {
     (tester) async {
       SharedPreferences.setMockInitialValues({
         'cachedLibrary': jsonEncode([
-          {'id': 'first', 'title': 'А'},
-          {'id': 'second', 'title': 'Б'},
+          {
+            'id': 'first',
+            'title': 'А',
+            'audio': [
+              {'url': 'https://example.invalid/a'},
+            ],
+          },
+          {
+            'id': 'second',
+            'title': 'Б',
+            'audio': [
+              {'url': 'https://example.invalid/b'},
+            ],
+          },
         ]),
       });
-      await tester.pumpWidget(MaterialApp(home: MusicScreen()));
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            ChangeNotifierProvider(create: (_) => MusicLibraryRepository()),
+            ChangeNotifierProvider(create: (_) => LibraryDownloads()),
+            ChangeNotifierProvider(create: (_) => LibraryCollections()),
+          ],
+          child: const MaterialApp(home: MusicScreen()),
+        ),
+      );
       await tester.pump();
       expect(find.byIcon(Icons.push_pin_outlined), findsNothing);
       await tester.longPress(find.text('Б'));
@@ -47,6 +72,61 @@ void main() {
       (background.computeLuminance() + 0.05) / (luminance + 0.05),
       greaterThanOrEqualTo(4.5),
     );
+  });
+
+  testWidgets('Catalog refresh and the download confirmation are separate', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    var requests = 0;
+    var saves = 0;
+    final catalog = MusicLibraryRepository(
+      fetch: () async {
+        requests++;
+        return utf8.encode(
+          jsonEncode({
+            'items': [
+              {
+                'id': 'choir',
+                'title': 'Запись хора',
+                'audio': [
+                  {'url': 'https://example.invalid/track'},
+                ],
+              },
+            ],
+          }),
+        );
+      },
+    );
+    final downloads = LibraryDownloads(
+      hasWifi: () async => true,
+      wifiChanges: const Stream.empty(),
+      save: (_) async => ++saves,
+    );
+    addTearDown(catalog.dispose);
+    addTearDown(downloads.dispose);
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          ChangeNotifierProvider.value(value: catalog),
+          ChangeNotifierProvider.value(value: downloads),
+          ChangeNotifierProvider(create: (_) => LibraryCollections()),
+        ],
+        child: const MaterialApp(home: MusicScreen()),
+      ),
+    );
+    await tester.tap(find.byTooltip('Обновить каталог'));
+    await tester.pumpAndSettle();
+    expect(requests, 1);
+    expect(saves, 0);
+    expect(find.text('Запись хора'), findsOneWidget);
+    await tester.tap(find.byTooltip('Скачать всю музыку'));
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(find.text('Скачать всю музыку?'), findsOneWidget);
+    expect(saves, 0);
+    await tester.tap(find.text('Отмена'));
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   test('Pins persist and follow the same work across catalog views', () async {

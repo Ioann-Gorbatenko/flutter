@@ -1,6 +1,8 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
 import '../services/concert_reminders.dart';
+import 'app_section.dart';
+import 'choir_basics_screen.dart';
 import 'concert_reminder_settings.dart';
 import 'downloads_screen.dart';
 import 'help_screen.dart';
@@ -13,6 +15,10 @@ import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 class SettingsSupportScreen extends StatefulWidget {
+  const SettingsSupportScreen({super.key, this.onOpenSection});
+
+  final ValueChanged<AppSection>? onOpenSection;
+
   @override
   _SettingsSupportScreenState createState() => _SettingsSupportScreenState();
 }
@@ -73,6 +79,17 @@ class _SettingsSupportScreenState extends State<SettingsSupportScreen> {
                   openPiano(helpContext);
                   return;
                 }
+                final select = widget.onOpenSection;
+                if (select != null) {
+                  Navigator.of(helpContext).pop();
+                  select(switch (topic) {
+                    HelpTopic.notes => AppSection.notes,
+                    HelpTopic.music => AppSection.music,
+                    HelpTopic.schedule => AppSection.schedule,
+                    HelpTopic.piano => AppSection.more,
+                  });
+                  return;
+                }
                 Navigator.of(helpContext).push<void>(
                   MaterialPageRoute(
                     builder:
@@ -95,9 +112,28 @@ class _SettingsSupportScreenState extends State<SettingsSupportScreen> {
   Widget build(BuildContext context) {
     final themeProvider = Provider.of<ThemeProvider>(context);
     return Scaffold(
-      appBar: AppBar(title: Text('Настройки и поддержка')),
+      appBar: AppBar(
+        title: Text(
+          widget.onOpenSection == null ? 'Настройки и поддержка' : 'Ещё',
+        ),
+      ),
       body: ListView(
         children: [
+          if (widget.onOpenSection != null) ...[
+            ListTile(
+              leading: const Icon(Icons.piano_outlined),
+              title: const Text('Пианино'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => openPiano(context),
+            ),
+            ListTile(
+              leading: const Icon(Icons.school_outlined),
+              title: const Text('Хор с нуля'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => ChoirBasicsScreen.open(context),
+            ),
+            const Divider(),
+          ],
           SwitchListTile(
             title: Text(
               'Тёмная тема',

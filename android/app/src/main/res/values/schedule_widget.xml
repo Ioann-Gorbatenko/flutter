@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="schedule_widget_label">Аккорд · Расписание</string>
+    <string name="schedule_widget_description">Ближайшее событие хора</string>
+    <string name="schedule_widget_brand">Аккорд</string>
+    <string name="schedule_widget_preview_title">Ближайшее событие</string>
+    <string name="schedule_widget_preview_hint">Расписание хора</string>
+    <color name="schedule_widget_background">#E3EDFF</color>
+    <color name="schedule_widget_concert_background">#FFEDDF</color>
+    <color name="schedule_widget_text">#15233A</color>
+    <color name="schedule_widget_secondary">#374966</color>
+</resources>

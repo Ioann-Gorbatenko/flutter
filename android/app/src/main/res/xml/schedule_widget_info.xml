@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:description="@string/schedule_widget_description"
+    android:initialLayout="@layout/schedule_widget"
+    android:minHeight="100dp"
+    android:minWidth="120dp"
+    android:minResizeHeight="100dp"
+    android:minResizeWidth="120dp"
+    android:previewImage="@mipmap/icon_app_hor"
+    android:previewLayout="@layout/schedule_widget"
+    android:resizeMode="horizontal|vertical"
+    android:targetCellHeight="2"
+    android:targetCellWidth="2"
+    android:updatePeriodMillis="1800000"
+    android:widgetCategory="home_screen" />

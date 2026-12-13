@@ -1,13 +1,17 @@
-import '../services/user_error_message.dart';
-import '../services/catalog_availability.dart';
-// lib/screens/pdf_viewer_screen.dart
 import 'dart:async';
+
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_pdfview/flutter_pdfview.dart';
-import 'package:just_audio/just_audio.dart';
-import 'package:flutter_application_1/services/audio_cache_service.dart';
-import 'package:flutter_application_1/screens/music_selector_screen.dart';
+import 'package:provider/provider.dart';
+
+import '../services/catalog_availability.dart';
+import '../services/music_playback.dart';
+import '../services/pdf_sequence.dart';
+import '../services/user_error_message.dart';
+import 'music_player_controls.dart';
+import 'music_selector_screen.dart';
+import 'pdf_sequence_view.dart';
 
 /// Экран просмотра PDF нот с возможностью выбора музыки через свайп
 /// Поддерживает мини-плеер для воспроизведения выбранного трека
@@ -15,179 +19,89 @@ class PDFViewerScreen extends StatefulWidget {
   final String pdfPath;
   final String title;
   final Object? itemId;
+  final Map<String, dynamic>? work;
   final List<Map<String, dynamic>> audioTracks;
+  final Future<String> Function()? repair;
+  final PdfSequence? sequence;
 
   const PDFViewerScreen({
+    super.key,
     required this.pdfPath,
     required this.title,
     required this.audioTracks,
     this.itemId,
-  });
+    this.work,
+    this.repair,
+  }) : sequence = null;
+
+  const PDFViewerScreen.sequence({
+    super.key,
+    required PdfSequence this.sequence,
+    required this.title,
+  }) : pdfPath = '',
+       audioTracks = const [],
+       itemId = null,
+       work = null,
+       repair = null;
 
   @override
-  _PDFViewerScreenState createState() => _PDFViewerScreenState();
+  State<PDFViewerScreen> createState() => _PDFViewerScreenState();
 }
 
 class _PDFViewerScreenState extends State<PDFViewerScreen> {
-  // Аудио плеер
   double _edgeSwipeStartX = 0;
-  late AudioPlayer _audioPlayer;
-  StreamSubscription<Duration>? _positionSubscription;
-
-  // Состояние плеера
-  Map<String, dynamic>? _selectedTrack;
-  bool _isPlaying = false;
-  bool _isBuffering = false;
-  bool _isOpeningTrack = false;
-  bool get _trackBusy => _isOpeningTrack || _isBuffering;
-  bool _showMiniPlayer = false;
   bool _pdfFailed = false;
+  bool _repairing = false;
+  bool _controls = true;
+  bool _awake = false;
+  bool _selectingTrack = false;
+  int? _page;
+  int? _pages;
+  late String _pdfPath = widget.pdfPath;
 
-  Duration _position = Duration.zero;
-  Duration _duration = Duration.zero;
-
-  // Для детектирования повторного выбора трека
-  String? _currentTrackId;
-
-  @override
-  void initState() {
-    super.initState();
-    _audioPlayer = AudioPlayer();
-    _setupPlayerListeners();
-  }
-
-  void _setupPlayerListeners() {
-    // Слушаем состояние воспроизведения
-    _audioPlayer.playerStateStream.listen((state) {
-      if (mounted) {
-        setState(() {
-          _isPlaying = state.playing;
-          _isBuffering = state.processingState == ProcessingState.buffering;
-        });
-      }
-    });
-
-    // Слушаем текущую позицию
-    _audioPlayer.positionStream.listen((position) {
-      if (mounted) {
-        setState(() => _position = position);
-      }
-    });
-
-    // Слушаем общую длительность
-    _audioPlayer.durationStream.listen((duration) {
-      if (mounted) {
-        setState(() => _duration = duration ?? Duration.zero);
-      }
-    });
-
-    // Обработка ошибок
-    _audioPlayer.playbackEventStream.listen(
-      (event) {},
-      onError: (error, stackTrace) {
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text(
-                userErrorMessage(error, 'Не удалось воспроизвести запись'),
-              ),
-              backgroundColor: Colors.red,
-              duration: Duration(seconds: 3),
-            ),
-          );
-          _resetPlayer();
-        }
-      },
-    );
-  }
-
-  /// Загружает и воспроизводит выбранный трек
-  Future<void> _loadAndPlayTrack(Map<String, dynamic> track) async {
-    if (_isOpeningTrack) return;
-    final trackUrl = (track['url'] as String?)?.trim() ?? '';
-    final trackId = trackUrl;
-
-    // Проверка: если выбран тот же трек и плеер свёрнут — просто разворачиваем
-    if (_currentTrackId == trackId && !_showMiniPlayer) {
-      setState(() => _showMiniPlayer = true);
-      return;
-    }
-
-    // Если тот же трек и плеер развёрнут — переключаем паузу/воспроизведение
-    if (_currentTrackId == trackId && _showMiniPlayer) {
-      _playPause();
-      return;
-    }
-
-    final wasPlaying = _isPlaying;
+  Future<void> _repairPdf() async {
+    final repair = widget.repair;
+    if (repair == null || _repairing) return;
     setState(() {
-      _isOpeningTrack = true;
-      _selectedTrack = track;
-      _currentTrackId = trackId;
-      // Показываем мини-плеер СРАЗУ, до загрузки аудио
-      _showMiniPlayer = true;
+      _repairing = true;
+      _pdfFailed = true;
     });
-
     try {
-      if (wasPlaying) await _audioPlayer.pause();
-      _positionSubscription?.cancel();
-      final file = await AudioCacheService.getAudioFile(
-        trackUrl,
-        legacy: AudioCacheService.legacyNames(
-          widget.itemId,
-          widget.title,
-          track['id'],
-        ),
-      );
+      final path = await repair();
       if (!mounted) return;
-      await _audioPlayer.setFilePath(file.path);
-      if (!mounted) return;
-      setState(() => _isOpeningTrack = false);
-      await _audioPlayer.play();
-    } catch (e) {
+      setState(() {
+        _pdfPath = path;
+        _pdfFailed = false;
+        _page = null;
+        _pages = null;
+      });
+    } catch (error) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text(userErrorMessage(e, 'Не удалось загрузить запись')),
-            backgroundColor: Colors.red,
-            duration: Duration(seconds: 3),
+            content: Text(
+              userErrorMessage(error, 'Не удалось скачать ноты заново'),
+            ),
           ),
         );
-        _resetPlayer();
       }
+    } finally {
+      if (mounted) setState(() => _repairing = false);
     }
-  }
-
-  /// Сбрасывает состояние плеера
-  void _resetPlayer() {
-    setState(() {
-      _selectedTrack = null;
-      _currentTrackId = null;
-      _showMiniPlayer = false;
-      _isPlaying = false;
-      _isBuffering = false;
-      _isOpeningTrack = false;
-      _position = Duration.zero;
-      _duration = Duration.zero;
-    });
-  }
-
-  /// Переключает воспроизведение/паузу
-  void _playPause() async {
-    if (_audioPlayer.playing) {
-      await _audioPlayer.pause();
-    } else {
-      await _audioPlayer.play();
-    }
-  }
-
-  /// Перематывает на указанную позицию
-  void _seekTo(Duration position) async {
-    await _audioPlayer.seek(position);
   }
 
   /// Открывает экран выбора музыки
   Future<void> _openMusicSelector() async {
+    if (_selectingTrack) return;
+    _selectingTrack = true;
+    try {
+      await _chooseTrack();
+    } finally {
+      _selectingTrack = false;
+    }
+  }
+
+  Future<void> _chooseTrack() async {
     var offline = const CatalogAvailability();
     try {
       offline = await CatalogAvailability.read();
@@ -195,11 +109,9 @@ class _PDFViewerScreenState extends State<PDFViewerScreen> {
       debugPrint('Could not scan offline files: $error');
     }
     if (!mounted) return;
-    // Используем CupertinoPageRoute для гарантии работы свайпа "назад"
-    final selectedTrack = await Navigator.push(
+    final selectedTrack = await Navigator.push<Map<String, dynamic>>(
       context,
       CupertinoPageRoute(
-        // ← Гарантирует работу свайпа возврата
         builder:
             (context) => MusicSelectorScreen(
               tracks: widget.audioTracks,
@@ -210,224 +122,76 @@ class _PDFViewerScreenState extends State<PDFViewerScreen> {
       ),
     );
 
-    // Если трек выбран — загружаем и воспроизводим
-    if (mounted && selectedTrack != null) {
-      await _loadAndPlayTrack(selectedTrack);
-    }
-  }
-
-  /// Строит мини-плеер внизу экрана
-  Widget _buildMiniPlayer() {
-    if (!_showMiniPlayer || _selectedTrack == null) return SizedBox();
-
-    final trackTitle = _selectedTrack!['title'] as String? ?? 'Аудиодорожка';
-    final trackType = _selectedTrack!['type'] as String? ?? '';
-
-    return Container(
-      decoration: BoxDecoration(
-        color: Theme.of(context).cardColor,
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black12,
-            blurRadius: 12,
-            offset: Offset(0, -3),
-          ),
-        ],
-        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          // Верхняя часть с кнопками
-          Container(
-            height: 60,
-            padding: EdgeInsets.symmetric(horizontal: 16.0),
-            child: Row(
-              children: [
-                // Иконка трека
-                Container(
-                  width: 42,
-                  height: 42,
-                  decoration: BoxDecoration(
-                    color: Theme.of(context).primaryColor.withOpacity(0.15),
-                    shape: BoxShape.circle,
-                  ),
-                  child: Icon(
-                    Icons.music_note,
-                    color: Theme.of(context).primaryColor,
-                    size: 24,
-                  ),
-                ),
-                SizedBox(width: 12),
-
-                // Информация о треке
-                Expanded(
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        trackTitle,
-                        style: TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w600,
-                          color: Theme.of(context).textTheme.bodyLarge?.color,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                        maxLines: 1,
-                      ),
-                      if (_trackBusy || trackType.isNotEmpty)
-                        Text(
-                          _trackBusy
-                              ? 'Открываем запись…'
-                              : _getTrackTypeLabel(trackType),
-                          style: TextStyle(
-                            fontSize: 11,
-                            color:
-                                Theme.of(context).colorScheme.onSurfaceVariant,
-                            fontWeight: FontWeight.w500,
-                          ),
-                          maxLines: 1,
-                        ),
-                    ],
-                  ),
-                ),
-
-                // Кнопка воспроизведения/паузы
-                if (_trackBusy)
-                  const Padding(
-                    padding: EdgeInsets.all(10),
-                    child: SizedBox.square(
-                      dimension: 20,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    ),
-                  )
-                else
-                  Material(
-                    color: Colors.transparent,
-                    child: InkWell(
-                      onTap: _playPause,
-                      borderRadius: BorderRadius.circular(20),
-                      child: Padding(
-                        padding: EdgeInsets.all(8.0),
-                        child: Icon(
-                          _isPlaying ? Icons.pause : Icons.play_arrow,
-                          color: Theme.of(context).primaryColor,
-                          size: 30,
-                        ),
-                      ),
-                    ),
-                  ),
-
-                SizedBox(width: 12),
-
-                // Время (текущее / общее)
-                Text(
-                  '${_formatDuration(_position)} / ${_formatDuration(_duration)}',
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: Theme.of(context).colorScheme.onSurfaceVariant,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-
-                SizedBox(width: 10),
-
-                // Кнопка сворачивания плеера
-                Material(
-                  color: Theme.of(context).colorScheme.surfaceContainerHighest,
-                  borderRadius: BorderRadius.circular(14),
-                  child: InkWell(
-                    onTap: () {
-                      setState(() => _showMiniPlayer = false);
-                    },
-                    borderRadius: BorderRadius.circular(14),
-                    child: Padding(
-                      padding: EdgeInsets.all(6.0),
-                      child: Icon(
-                        Icons.expand_more,
-                        size: 18,
-                        color: Theme.of(context).colorScheme.onSurfaceVariant,
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-
-          // Ползунок промотки
-          if (!_trackBusy)
-            Padding(
-              padding: EdgeInsets.symmetric(horizontal: 16.0, vertical: 8.0),
-              child: Slider(
-                value:
-                    _duration.inMilliseconds > 0
-                        ? _position.inMilliseconds
-                            .clamp(0, _duration.inMilliseconds)
-                            .toDouble()
-                        : 0,
-                min: 0,
-                max: _duration.inMilliseconds.toDouble(),
-                onChanged: (value) {
-                  _seekTo(Duration(milliseconds: value.toInt()));
-                },
-                activeColor: Theme.of(context).primaryColor,
-                inactiveColor: Colors.grey[300],
-              ),
-            ),
-        ],
-      ),
-    );
-  }
-
-  /// Форматирует длительность в строку ММ:СС
-  String _formatDuration(Duration duration) {
-    String twoDigits(int n) => n.toString().padLeft(2, '0');
-    final minutes = twoDigits(duration.inMinutes.remainder(60));
-    final seconds = twoDigits(duration.inSeconds.remainder(60));
-    return '$minutes:$seconds';
-  }
-
-  /// Возвращает человекочитаемое название типа трека
-  String _getTrackTypeLabel(String type) {
-    switch (type) {
-      case 'minus':
-        return 'минус';
-      case 'plus':
-        return 'плюс';
-      case 'voice':
-        return 'голос';
-      default:
-        return type;
+    if (selectedTrack?['url'] case final String url when mounted) {
+      unawaited(
+        context.read<MusicPlayback>().select(
+          widget.work ??
+              {
+                'id': widget.itemId,
+                'title': widget.title,
+                'audio': widget.audioTracks,
+              },
+          url,
+          toggle: false,
+        ),
+      );
     }
   }
 
   @override
   void dispose() {
-    _positionSubscription?.cancel();
-    _audioPlayer.dispose();
+    if (_awake) PdfDevice.keepAwake(false);
+    if (!_controls) PdfDevice.fullscreen(false);
     super.dispose();
+  }
+
+  void _showControls(bool show) {
+    setState(() => _controls = show);
+    PdfDevice.fullscreen(!show);
   }
 
   @override
   Widget build(BuildContext context) {
+    final sequence = widget.sequence;
+    if (sequence != null) return PdfSequenceView(sequence: sequence);
     return Scaffold(
-      appBar: AppBar(
-        title: Text(
-          widget.title,
-          style: TextStyle(fontSize: 18, fontWeight: FontWeight.w500),
-        ),
-        // Добавляем кнопку музыки в AppBar для надёжности
-        actions: [
-          if (widget.audioTracks.isNotEmpty)
-            IconButton(
-              icon: Icon(Icons.music_note, size: 28),
-              onPressed: _openMusicSelector,
-              tooltip: 'Выбрать музыку',
-            ),
-        ],
-      ),
+      appBar:
+          _controls
+              ? AppBar(
+                title: Text(
+                  _pages == null
+                      ? widget.title
+                      : '${widget.title} · ${_page ?? 1}/$_pages',
+                ),
+                actions: [
+                  if (PdfDevice.supported)
+                    IconButton(
+                      icon: Icon(
+                        _awake ? Icons.light_mode : Icons.light_mode_outlined,
+                      ),
+                      tooltip:
+                          _awake
+                              ? 'Разрешить гашение экрана'
+                              : 'Не гасить экран',
+                      onPressed: () {
+                        setState(() => _awake = !_awake);
+                        PdfDevice.keepAwake(_awake);
+                      },
+                    ),
+                  IconButton(
+                    icon: const Icon(Icons.fullscreen),
+                    tooltip: 'Скрыть элементы управления',
+                    onPressed: () => _showControls(false),
+                  ),
+                  if (widget.audioTracks.isNotEmpty)
+                    IconButton(
+                      icon: Icon(Icons.music_note, size: 28),
+                      onPressed: _openMusicSelector,
+                      tooltip: 'Выбрать музыку',
+                    ),
+                ],
+              )
+              : null,
       body: Stack(
         children: [
           // Основной контент (столбец с PDF и плеером)
@@ -438,18 +202,42 @@ class _PDFViewerScreenState extends State<PDFViewerScreen> {
                 child: Stack(
                   children: [
                     if (_pdfFailed)
-                      const Center(
+                      Center(
                         child: Padding(
-                          padding: EdgeInsets.all(24),
-                          child: Text(
-                            'Не удалось открыть PDF. Попробуйте скачать ноты заново.',
-                            textAlign: TextAlign.center,
+                          padding: const EdgeInsets.all(24),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Text(
+                                'Не удалось открыть PDF.',
+                                textAlign: TextAlign.center,
+                              ),
+                              if (widget.repair != null)
+                                TextButton(
+                                  onPressed: _repairing ? null : _repairPdf,
+                                  child: Text(
+                                    _repairing
+                                        ? 'Скачиваем…'
+                                        : 'Скачать заново',
+                                  ),
+                                ),
+                            ],
                           ),
                         ),
                       )
                     else
                       PDFView(
-                        filePath: widget.pdfPath,
+                        filePath: _pdfPath,
+                        onRender: (pages) {
+                          if (mounted) setState(() => _pages = pages);
+                        },
+                        onPageChanged: (page, total) {
+                          if (mounted)
+                            setState(() {
+                              _page = page == null ? null : page + 1;
+                              _pages = total;
+                            });
+                        },
                         enableSwipe: true,
                         swipeHorizontal: false,
                         autoSpacing: false,
@@ -464,10 +252,17 @@ class _PDFViewerScreenState extends State<PDFViewerScreen> {
                           debugPrint('PDF page $page failed: $error');
                           if (mounted) {
                             ScaffoldMessenger.of(context).showSnackBar(
-                              const SnackBar(
-                                content: Text(
+                              SnackBar(
+                                content: const Text(
                                   'Не удалось показать одну из страниц PDF.',
                                 ),
+                                action:
+                                    widget.repair == null
+                                        ? null
+                                        : SnackBarAction(
+                                          label: 'Скачать заново',
+                                          onPressed: _repairPdf,
+                                        ),
                               ),
                             );
                           }
@@ -476,19 +271,16 @@ class _PDFViewerScreenState extends State<PDFViewerScreen> {
                   ],
                 ),
               ),
-
-              // Мини-плеер (появляется только при выборе трека)
-              if (_showMiniPlayer) _buildMiniPlayer(),
             ],
           ),
 
-          // ✅ ГАРАНТИРОВАННЫЙ свайп с правого края
-          if (widget.audioTracks.isNotEmpty)
+          // Свайп от правого края открывает список записей.
+          if (_controls && widget.audioTracks.isNotEmpty)
             Positioned(
               right: 0,
               top: 0,
               bottom: 0,
-              width: 32, // 24–40px оптимально
+              width: 32,
               child: Listener(
                 behavior: HitTestBehavior.translucent,
                 onPointerDown: (event) {
@@ -502,21 +294,24 @@ class _PDFViewerScreenState extends State<PDFViewerScreen> {
                     _openMusicSelector();
                   }
                 },
-                child: Container(
-                  color: Colors.transparent, // ОБЯЗАТЕЛЬНО
-                ),
+                child: const SizedBox.expand(),
               ),
             ),
         ],
       ),
-      // Кнопка для разворачивания свёрнутого плеера
+      bottomNavigationBar:
+          _controls
+              ? const SafeArea(
+                top: false,
+                child: MusicMiniPlayer(showNotes: false),
+              )
+              : null,
       floatingActionButton:
-          _selectedTrack != null && !_showMiniPlayer
-              ? FloatingActionButton(
-                onPressed: () => setState(() => _showMiniPlayer = true),
-                child: Icon(Icons.music_note),
-                backgroundColor: Theme.of(context).primaryColor,
-                mini: true,
+          !_controls
+              ? FloatingActionButton.small(
+                tooltip: 'Показать элементы управления',
+                onPressed: () => _showControls(true),
+                child: const Icon(Icons.fullscreen_exit),
               )
               : null,
       floatingActionButtonLocation: FloatingActionButtonLocation.endFloat,

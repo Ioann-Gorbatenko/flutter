@@ -3,6 +3,22 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 
 class YandexDiskService {
+  static Future<int?> publicFileSize(String publicUrl) async {
+    final metadata = Uri.https(
+      'cloud-api.yandex.net',
+      '/v1/disk/public/resources',
+      {'public_key': publicUrl.trim(), 'fields': 'type,size'},
+    );
+    final response = await http
+        .get(metadata)
+        .timeout(const Duration(seconds: 5));
+    if (response.statusCode != 200) return null;
+    final data = jsonDecode(response.body);
+    if (data is! Map<String, dynamic> || data['type'] != 'file') return null;
+    final size = data['size'];
+    return size is int && size >= 0 ? size : null;
+  }
+
   /// Скачивает файл (возвращает байты) по полной публичной ссылке:
   /// https://disk.yandex.ru/d/... или https://disk.yandex.ru/i/...
   static Future<List<int>> downloadFileBytes(String publicUrl) async {

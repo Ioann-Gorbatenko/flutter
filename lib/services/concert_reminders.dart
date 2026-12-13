@@ -6,6 +6,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'schedule_repository.dart' show scheduleTimeOnDate;
+
 enum ConcertReminderTime {
   twoHours('За 2 часа', Duration(hours: 2)),
   oneDay('За 24 часа', Duration(days: 1)),
@@ -59,9 +61,9 @@ class ConcertReminders {
     for (final event in events) {
       if (event['type'] != 'concert' || event['date'] is! DateTime) continue;
       final date = event['date'] as DateTime;
-      final start = _timeOnDate(date, event['eventTime']);
+      final start = scheduleTimeOnDate(date, event['eventTime']);
       if (start == null || !start.isAfter(now)) continue;
-      final meeting = _timeOnDate(date, event['meetingTime']);
+      final meeting = scheduleTimeOnDate(date, event['meetingTime']);
       final trigger =
           time == ConcertReminderTime.midnight
               ? DateTime(date.year, date.month, date.day)
@@ -112,17 +114,6 @@ class ConcertReminders {
       };
     }
     return reminders.values.toList();
-  }
-
-  static DateTime? _timeOnDate(DateTime date, Object? value) {
-    final match = RegExp(
-      r'^(\d{1,2}):(\d{2})(?::\d{2})?$',
-    ).firstMatch(value?.toString().trim() ?? '');
-    if (match == null) return null;
-    final hour = int.parse(match[1]!);
-    final minute = int.parse(match[2]!);
-    if (hour > 23 || minute > 59) return null;
-    return DateTime(date.year, date.month, date.day, hour, minute);
   }
 
   static Future<void> listen(ValueChanged<Map<String, dynamic>> onOpen) async {
